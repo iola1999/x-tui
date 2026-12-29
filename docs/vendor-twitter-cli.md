@@ -17,13 +17,18 @@ uv sync --directory vendor/twitter-cli --locked
 ./vendor/twitter-cli/.venv/bin/twitter status
 ```
 
-Both the source entrypoint and the local `dist/cli.js` build prefer `X_TUI_TWITTER_CMD`, then `vendor/twitter-cli/.venv/bin/twitter`, then `twitter` on `PATH`.
+When running from source, x-tui looks for `vendor/twitter-cli/.venv/bin/twitter` and falls back to `twitter` on `PATH`.
 
-The npm package ships the TUI only. For npm or npx, run this from the repository root before launching x-tui.
+## npm distribution
 
 ```bash
-export X_TUI_TWITTER_CMD="$PWD/vendor/twitter-cli/.venv/bin/twitter"
+npm install -g @iola1999/x-tui
+x-tui
 ```
+
+The npm package includes a wheel built from `vendor/twitter-cli` and dependency constraints exported from `vendor/twitter-cli/uv.lock`. Both `x-tui` and `npx @iola1999/x-tui` use uv to run the bundled CLI in an isolated environment. Keep Bun and uv on `PATH`. The first run needs network access for any missing Python interpreter or dependencies. Subsequent runs can reuse uv's cache.
+
+`X_TUI_TWITTER_CMD` takes precedence in both source and packaged installations. Set it only to a compatible executable that supports `daemon` and `tweet --pages`.
 
 ## Verification
 

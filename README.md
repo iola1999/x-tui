@@ -44,26 +44,23 @@ This reply-depth limit is intentional for latency. Making tweet-detail reply pag
 ## Requirements
 
 - **Bun** ≥ 1.3 (`curl -fsSL https://bun.sh/install | bash`)
-- **Python** ≥ 3.10 and [uv](https://docs.astral.sh/uv/) for the repository's [twitter-cli](https://github.com/iola1999/x-tui/tree/af1c9c5829fb22ec1824e1cd6eb5ae90e511e9dd/vendor/twitter-cli). This version includes the `daemon` command and the `tweet --pages` option used by x-tui.
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) on your `PATH`. It can download a compatible Python interpreter (3.10 or newer) if needed.
 - An interactive terminal. Mouse controls require SGR mouse tracking.
 
 ## Install
 
-The npm package contains the terminal UI. Install the matching Python CLI from this repository using Git and uv. The public PyPI release of twitter-cli 0.9.0 lacks the daemon and page limit options that x-tui uses.
-
 ### npm or npx
 
-Run these commands in a POSIX shell. Sign in to x.com in a supported browser before checking your session.
+Sign in to [x.com](https://x.com) in a supported browser, then run the following commands.
 
 ```bash
-uv tool install 'git+https://github.com/iola1999/x-tui.git@af1c9c5829fb22ec1824e1cd6eb5ae90e511e9dd#subdirectory=vendor/twitter-cli'
-export X_TUI_TWITTER_CMD="$(uv tool dir --bin)/twitter"
-"$X_TUI_TWITTER_CMD" status
-npm install -g x-tui
+npm install -g @iola1999/x-tui
 x-tui
 ```
 
-For a one-off run, use `npx x-tui` in place of the last two commands. If another tool already provides `twitter`, use the isolated source setup below to keep both installations.
+For a one-off run, use `npx @iola1999/x-tui`.
+
+The npm package includes the project's custom `twitter-cli` wheel and dependency constraints from `uv.lock`. On first launch, uv prepares an isolated Python environment and downloads any missing dependencies. Later launches reuse the cached environment.
 
 ### From source
 
@@ -76,7 +73,7 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
-Both `bun run dev` and the local `dist/cli.js` build find the repository CLI automatically. To use this CLI with an npm installation, run `export X_TUI_TWITTER_CMD="$PWD/vendor/twitter-cli/.venv/bin/twitter"` from the repository root.
+`bun run dev` uses the repository's virtual environment. To choose a different compatible CLI for either installation, set `X_TUI_TWITTER_CMD` to its executable path.
 
 ## Timeline layout
 
@@ -167,7 +164,7 @@ Mouse:
 bun run dev         # run the TUI from source
 bun run typecheck   # tsc --noEmit (strict)
 bun test            # unit tests
-bun run build       # production build → dist/
+bun run build       # build the TUI and bundled Python wheel in dist/
 bun run lint        # biome check
 ```
 
@@ -177,7 +174,7 @@ See [`docs/ROADMAP.md`](./docs/ROADMAP.md) for the status of each feature and wh
 
 ### Releasing
 
-Releases are user-triggered. Push a tag (`git tag v0.1.0 && git push origin v0.1.0`) or fire the `release` workflow from the Actions tab with a tag name — either path builds, tests, publishes to NPM (requires `NPM_TOKEN` secret), and attaches source/dist tarballs to a GitHub release. See [`.github/workflows/release.yml`](./.github/workflows/release.yml) for details.
+The [release workflow](./.github/workflows/release.yml) runs when you push a version tag or start it manually from GitHub Actions. It builds the CLI and TUI, runs tests, and attaches the source and distribution archives to a GitHub release. Publishing `@iola1999/x-tui` to npm requires `NPM_TOKEN` in this workflow.
 
 ## Acknowledgements
 
@@ -186,4 +183,4 @@ Releases are user-triggered. Push a tag (`git tag v0.1.0 && git push origin v0.1
 
 ## License
 
-MIT.
+x-tui is licensed under MIT. The bundled `twitter-cli` wheel includes its Apache 2.0 license.

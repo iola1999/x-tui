@@ -1,5 +1,5 @@
 {
-  "name": "x-tui",
+  "name": "@iola1999/x-tui",
   "version": "0.2.0",
   "description": "Terminal X/Twitter reader — alt-screen, mouse, inline image preview, vim-like keys.",
   "type": "module",
@@ -32,8 +32,12 @@
   },
   "files": [
     "dist/**/*.js",
+    "dist/twitter-cli/*.whl",
+    "dist/twitter-cli/constraints.txt",
+    "dist/twitter-cli/LICENSE",
     "README.md",
     "LICENSE",
+    "docs/vendor-twitter-cli.md",
     "docs/ROADMAP.md"
   ],
   "publishConfig": {
@@ -48,7 +52,8 @@
     "lint:fix": "biome lint --fix src/",
     "format": "biome format --write src/",
     "test": "bun test",
-    "prepublishOnly": "bun run typecheck && bun test && bun run build"
+    "prepack": "bun run build",
+    "prepublishOnly": "bun run typecheck && bun test"
   },
   "dependencies": {
     "sharp": "^0.34.5",

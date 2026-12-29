@@ -18,11 +18,13 @@ export function bootErrorContent(err: BootError): {
     case 'cliMissing':
       return {
         icon: '🔎',
-        title: 'twitter CLI not found',
+        title: 'Required command not found',
         body: [
-          'Install the bundled CLI from the x-tui repository root.',
-          '  uv sync --directory vendor/twitter-cli',
-          'For a separate installation, set X_TUI_TWITTER_CMD to the twitter executable.',
+          err.message,
+          'For npm or npx, install uv and add it to PATH.',
+          '  https://docs.astral.sh/uv/getting-started/installation/',
+          'From source, run uv sync --directory vendor/twitter-cli --locked.',
+          'If X_TUI_TWITTER_CMD is set, check the executable path.',
         ],
         retryHint: 'Press Ctrl+R to re-check after installing.',
       }
@@ -30,11 +32,8 @@ export function bootErrorContent(err: BootError): {
       return {
         icon: '🔒',
         title: 'Not signed in',
-        body: [
-          'Sign in to x.com in a supported browser.',
-          'Run twitter status in another terminal to check your session.',
-        ],
-        retryHint: 'Ctrl+R once signed in.',
+        body: ['Sign in to x.com in a supported browser.'],
+        retryHint: 'Press Ctrl+R to check your session.',
       }
     case 'other':
       return {

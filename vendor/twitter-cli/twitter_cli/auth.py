@@ -1,3 +1,4 @@
+# Modified by x-tui to record authentication timing in the command profiler.
 """Cookie authentication for Twitter/X.
 
 Supports:

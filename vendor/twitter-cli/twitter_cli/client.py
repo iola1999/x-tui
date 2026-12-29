@@ -1,3 +1,4 @@
+# Modified by x-tui for standalone tweet lookup, bounded pagination and timing.
 """Twitter GraphQL API client."""
 
 from __future__ import annotations

@@ -4,6 +4,7 @@
  * fall back to one-shot `twitter ... --json` invocations when needed.
  */
 import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type {
   FeedResponse,
@@ -25,20 +26,29 @@ type CliFailure = {
   stdout: string
 }
 
+// Bun replaces this constant with the filename produced by uv during packaging.
+declare const BUNDLED_TWITTER_WHEEL: string
+
 export function resolveTwitterCmd(
   env: NodeJS.ProcessEnv = process.env,
   exists: (path: string) => boolean = existsSync,
   moduleUrl = import.meta.url,
-): string {
+  wheel = typeof BUNDLED_TWITTER_WHEEL === 'string' ? BUNDLED_TWITTER_WHEEL : undefined,
+): string[] {
   const override = env.X_TUI_TWITTER_CMD?.trim()
-  if (override) return override
+  if (override) return [override]
 
-  const dir = new URL('.', moduleUrl)
-  const root = new URL(dir.pathname.endsWith('/src/services/') ? '../../' : '../', dir)
-  const vendored = fileURLToPath(new URL('vendor/twitter-cli/.venv/bin/twitter', root))
-  if (exists(vendored)) return vendored
+  if (wheel) {
+    const dir = fileURLToPath(new URL('./twitter-cli/', moduleUrl))
+    return [
+      'uv', 'tool', 'run', '--isolated', '--no-config', '--python', '>=3.10',
+      '--from', join(dir, wheel), '--constraints', join(dir, 'constraints.txt'), 'twitter',
+    ]
+  }
 
-  return 'twitter'
+  const venv = fileURLToPath(new URL('../../vendor/twitter-cli/.venv/', moduleUrl))
+  const vendored = process.platform === 'win32' ? join(venv, 'Scripts', 'twitter.exe') : join(venv, 'bin', 'twitter')
+  return [exists(vendored) ? vendored : 'twitter']
 }
 
 export function describeCliFailure({ exitCode, stderr, stdout }: CliFailure): string | null {
@@ -57,7 +67,7 @@ export function describeCliFailure({ exitCode, stderr, stdout }: CliFailure): st
 let daemonDisabled = process.env.X_TUI_TWITTER_TRANSPORT === 'spawn'
 const daemon = new TwitterDaemonClient(() =>
   Bun.spawn({
-    cmd: [resolveTwitterCmd(), 'daemon'],
+    cmd: [...resolveTwitterCmd(), 'daemon'],
     stdin: 'pipe',
     stdout: 'pipe',
     stderr: 'pipe',
@@ -134,20 +144,16 @@ export async function runTwitter<T>(
   let proc: Bun.Subprocess<'ignore', 'pipe', 'pipe'>
   try {
     proc = Bun.spawn({
-      cmd: [cmd, ...finalArgs],
+      cmd: [...cmd, ...finalArgs],
       stdin: 'ignore',
       stdout: 'pipe',
       stderr: 'pipe',
       env: { ...process.env, NO_COLOR: '1' },
     })
   } catch (err) {
-    // Bun.spawn throws synchronously when the binary can't be resolved
-    // (ENOENT / EACCES). That's the "user never installed the CLI" case —
-    // surface it with enoent: true so the boot gate shows install hints
-    // instead of a generic "something broke" message.
     const msg = (err as Error).message ?? String(err)
     throw new TwitterCliError({
-      message: `cannot execute ${cmd}: ${msg}`,
+      message: `cannot execute ${cmd[0]}: ${msg}`,
       exitCode: -1,
       stderr: msg,
       stdout: '',

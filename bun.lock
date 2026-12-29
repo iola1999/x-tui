@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "x-tui",
+      "name": "@iola1999/x-tui",
       "dependencies": {
         "sharp": "^0.34.5",
         "undici": "^7.25.0",

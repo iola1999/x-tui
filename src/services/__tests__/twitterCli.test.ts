@@ -124,7 +124,7 @@ describe('resolveTwitterCmd', () => {
       () => true,
       'file:///Users/fan/project/nodejs/x-tui/src/services/twitterCli.ts',
     )
-    expect(resolved).toBe('/tmp/custom-twitter')
+    expect(resolved).toEqual(['/tmp/custom-twitter'])
   })
 
   it('auto-detects vendored twitter-cli when env is unset', () => {
@@ -133,12 +133,18 @@ describe('resolveTwitterCmd', () => {
       path => path === '/Users/fan/project/nodejs/x-tui/vendor/twitter-cli/.venv/bin/twitter',
       'file:///Users/fan/project/nodejs/x-tui/src/services/twitterCli.ts',
     )
-    expect(resolved).toBe('/Users/fan/project/nodejs/x-tui/vendor/twitter-cli/.venv/bin/twitter')
+    expect(resolved).toEqual(['/Users/fan/project/nodejs/x-tui/vendor/twitter-cli/.venv/bin/twitter'])
   })
 
-  it('resolves from the project root for the bundled CLI', () => {
-    const resolved = resolveTwitterCmd({}, () => true, 'file:///tmp/x-tui/dist/cli.js')
-    expect(resolved).toBe('/tmp/x-tui/vendor/twitter-cli/.venv/bin/twitter')
+  it('resolves the wheel and dependency pins relative to the npm entrypoint', () => {
+    const url = 'file:///tmp/apps%20folder/@iola1999/x-tui/dist/cli.js'
+    const dir = '/tmp/apps folder/@iola1999/x-tui/dist/twitter-cli'
+    expect(resolveTwitterCmd({}, () => true, url, 'custom.whl')).toEqual([
+      'uv', 'tool', 'run', '--isolated', '--no-config', '--python', '>=3.10',
+      '--from', `${dir}/custom.whl`, '--constraints', `${dir}/constraints.txt`, 'twitter',
+    ])
+    expect(resolveTwitterCmd({ X_TUI_TWITTER_CMD: '/custom path/twitter' }, undefined, url, 'custom.whl'))
+      .toEqual(['/custom path/twitter'])
   })
 
   it('falls back to PATH twitter when no override or vendored copy exists', () => {
@@ -147,7 +153,7 @@ describe('resolveTwitterCmd', () => {
       () => false,
       'file:///Users/fan/project/nodejs/x-tui/src/services/twitterCli.ts',
     )
-    expect(resolved).toBe('twitter')
+    expect(resolved).toEqual(['twitter'])
   })
 })
 

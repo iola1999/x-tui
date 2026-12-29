@@ -19,9 +19,8 @@
 
 ### 1.2 `twitter-cli` 的维护策略
 
-- 最终决定不是单独发一个新包。
-- 当前策略是把兼容版本维护在仓库内的 `vendor/twitter-cli`。
-- 约束是:
+- 定制版 `twitter-cli` 维护在 `vendor/twitter-cli`，构建时生成 wheel，并从 `uv.lock` 导出依赖版本约束。两者随 `@iola1999/x-tui` 一起发布到 npm。
+- 维护约定如下。
   - Python 代码只留在 `vendor/twitter-cli`。
   - Bun/TS 应用只通过 CLI 或 daemon JSONL 协议边界与它通信。
   - 保持目录干净，未来如果要单独拆出去，再做 `subtree split` 或直接抽目录。
@@ -60,7 +59,7 @@
 - `x-tui` 默认优先使用 resident `twitter daemon`。
 - 如果 daemon 不可用，会自动降级为一次一启的 `spawn` 调用。
 - 支持 `X_TUI_TWITTER_TRANSPORT=spawn` 强制关闭常驻模式，方便回归比较。
-- 启动时优先发现 `vendor/twitter-cli/.venv/bin/twitter`，其次才走 `PATH` 或 `X_TUI_TWITTER_CMD`。
+- 设置了 `X_TUI_TWITTER_CMD` 时，优先使用指定的可执行文件。默认情况下，npm 版通过 uv 运行内置 wheel。源码版优先使用 `vendor/twitter-cli/.venv/bin/twitter`，找不到时再从 `PATH` 查找 `twitter`。
 - 对旧版 CLI 的两个关键不兼容场景补了可读错误:
   - 不支持 `--pages`
   - 不支持 `daemon`

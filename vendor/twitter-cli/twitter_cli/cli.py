@@ -1,3 +1,4 @@
+# Modified by x-tui to support the JSONL daemon, page limits and command profiling.
 """CLI entry point for twitter-cli.
 
 Read commands:

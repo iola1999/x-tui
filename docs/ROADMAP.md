@@ -75,7 +75,7 @@ Pick one, land it end-to-end, then move on.
 
 ## Repo maintenance
 
-- `twitter-cli` now lives under `vendor/twitter-cli` as a clean vendored Python subproject.
+- `@iola1999/x-tui` ships a wheel built from `vendor/twitter-cli` and dependency constraints exported from its `uv.lock`.
 - Keep Python-specific changes inside that directory and keep the Bun app talking to it only through the CLI / daemon protocol boundary.
 - If we later want a standalone package again, the isolated directory can be split back out without restructuring the TypeScript app.
 

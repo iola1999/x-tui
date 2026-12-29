@@ -19,7 +19,7 @@ describe('bootErrorContent', () => {
   it('notLoggedIn explains how to check the session', () => {
     const c = bootErrorContent({ kind: 'notLoggedIn', message: '' })
     expect(c.title.toLowerCase()).toContain('signed in')
-    expect(c.body.some(l => /twitter status/i.test(l))).toBe(true)
+    expect(c.body.some(l => l.includes('x.com'))).toBe(true)
     expect(c.retryHint).toMatch(/ctrl\+r/i)
   })
 
