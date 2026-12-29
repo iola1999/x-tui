@@ -43,10 +43,6 @@ def _default_client_factory() -> TwitterClient:
     )
 
 
-def _next_cursor(value: Dict[str, Any]) -> Optional[str]:
-    return value.get("nextCursor") or value.get("next_cursor") or value.get("cursor")
-
-
 def _timeline_payload(tweets: list[Any], next_cursor: Optional[str] = None) -> Dict[str, Any]:
     payload = success_payload(tweets_to_data(tweets))
     if next_cursor:
@@ -104,7 +100,7 @@ def handle_daemon_request(state: DaemonState, request: Dict[str, Any]) -> Dict[s
                 int(params.get("max") or load_config().get("fetch", {}).get("count", 50)),
                 str(params.get("tab") or "Top"),
             )
-            return {"id": req_id, "ok": True, "result": _timeline_payload(tweets, _next_cursor({}))}
+            return {"id": req_id, "ok": True, "result": _timeline_payload(tweets)}
 
         if op == "tweet_head":
             tweet = client.fetch_tweet_head(str(params["id"]))
@@ -115,16 +111,22 @@ def handle_daemon_request(state: DaemonState, request: Dict[str, Any]) -> Dict[s
             }
 
         if op == "tweet_detail":
-            tweets = client.fetch_tweet_detail(
+            tweets, next_cursor = client.fetch_tweet_detail(
                 str(params["id"]),
                 int(params.get("max") or load_config().get("fetch", {}).get("count", 50)),
+                cursor=params.get("cursor"),
+                return_cursor=True,
                 page_limit=params.get("pageLimit"),
             )
-            return {"id": req_id, "ok": True, "result": success_payload(tweets_to_data(tweets))}
+            return {"id": req_id, "ok": True, "result": _timeline_payload(tweets, next_cursor)}
 
         if op == "bookmarks":
-            tweets = client.fetch_bookmarks(int(params.get("max") or load_config().get("fetch", {}).get("count", 50)))
-            return {"id": req_id, "ok": True, "result": _timeline_payload(tweets)}
+            tweets, next_cursor = client.fetch_bookmarks(
+                int(params.get("max") or load_config().get("fetch", {}).get("count", 50)),
+                cursor=params.get("cursor"),
+                return_cursor=True,
+            )
+            return {"id": req_id, "ok": True, "result": _timeline_payload(tweets, next_cursor)}
 
         if op == "user_profile":
             profile = client.fetch_user(str(params["handle"]).lstrip("@"))
