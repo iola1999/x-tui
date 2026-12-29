@@ -1,215 +1,233 @@
-import React, { useCallback, useEffect, useRef } from 'react'
+import React, { useCallback, useLayoutEffect, useRef } from 'react'
 import {
-  Box,
-  ScrollBox,
-  Text,
-  useInput,
-  useKeybinding,
-  useRegisterKeybindingContext,
-  type ScrollBoxHandle,
-  type DOMElement,
+  Box, ScrollBox, Text, measureElement, useInput, useTerminalSize, useKeybindings, useRegisterKeybindingContext,
+  type DOMElement, type ScrollBoxHandle,
 } from '@anthropic/ink'
 import type { Tweet } from '../types/tweet.js'
+import { getListEntry, mutateTweetEverywhere, invalidateList, savePosition, setFocusedIndex } from '../state/listCache.js'
+import { currentScreen, replaceRoot, setActiveTab, updateSearch } from '../state/store.js'
+import {
+  makeTweetActions, unbookmarkTweet, unfollowUser, unlikeTweet, unretweetTweet,
+} from '../services/tweetActions.js'
 import { TweetCard } from './TweetCard.js'
 import { LoadingLine, Spinner } from './Spinner.js'
-import { TW_DIM } from '../theme/twitterTheme.js'
+import { useTwitterTheme } from '../theme/twitterTheme.js'
+
+import { restoreOffset, timelineLayout } from './timelineLayout.js'
+import { TweetSummary } from './TweetSummary.js'
+import { ThreadPreview } from './ThreadPreview.js'
 
 type Props = {
+  listKey: string
   tweets: Tweet[]
   loading?: boolean
   error?: string | null
   emptyMessage?: string
-  /** Externally-controlled focus index, restored from the list cache. */
-  focusedIndex?: number
-  onFocusChange?: (idx: number) => void
-  onOpen?: (t: Tweet) => void
-  onProfile?: (screenName: string) => void
+  detail?: boolean
   onReachEnd?: () => void
-  onRefresh?: () => void
-  onLike?: (t: Tweet) => void
-  onRetweet?: (t: Tweet) => void
-  onBookmark?: (t: Tweet) => void
-  onReply?: (t: Tweet) => void
-  onQuote?: (t: Tweet) => void
-  onFollow?: (t: Tweet) => void
-  onCopyLink?: (t: Tweet) => void
-  onCopyText?: (t: Tweet) => void
-  onMedia?: (t: Tweet, photoIndex?: number) => void
+  onRefresh: () => void
 }
 
-/**
- * Keyboard-navigable list of TweetCards with `List` keybinding context.
- *
- * Focus is EITHER controlled (via focusedIndex/onFocusChange) OR internal.
- * The controlled path lets listCache restore scroll state across navigation
- * pops without re-mounting the list.
- *
- * Mouse wheel scroll is handled explicitly via useInput — Ink's keybinding
- * system drops wheel events at the match layer, so ScrollBox doesn't receive
- * them unless we forward.
- */
+const actions = makeTweetActions(mutateTweetEverywhere)
+
 export function TweetList({
-  tweets,
-  loading,
-  error,
-  emptyMessage,
-  focusedIndex,
-  onFocusChange,
-  onOpen,
-  onProfile,
-  onReachEnd,
-  onRefresh,
-  onLike,
-  onRetweet,
-  onBookmark,
-  onReply,
-  onQuote,
-  onFollow,
-  onCopyLink,
-  onCopyText,
-  onMedia,
+  listKey, tweets, loading, error, emptyMessage, detail, onReachEnd, onRefresh,
 }: Props): React.ReactNode {
+  const colors = useTwitterTheme()
   useRegisterKeybindingContext('List', true)
-  const [internalFocus, setInternalFocus] = React.useState(0)
-  const focused = focusedIndex ?? internalFocus
-  const setFocused = useCallback(
-    (n: number | ((p: number) => number)) => {
-      setInternalFocus(prev => {
-        const next = typeof n === 'function' ? n(prev) : n
-        onFocusChange?.(next)
-        return next
+  const size = useTerminalSize()
+  const { split, listWidth, readerWidth } = timelineLayout(size.columns, detail)
+  const viewport = useRef<DOMElement>(null)
+  const pane = split ? 'summary' : 'reading'
+  const previewRef = useRef<ScrollBoxHandle>(null)
+  const scrollRef = useRef<ScrollBoxHandle>(null)
+  const cards = useRef<Array<DOMElement | null>>([])
+  const last = tweets.length - 1
+  const focused = Math.min(last, getListEntry(listKey)?.focusedIndex ?? 0)
+  const selected = tweets[focused]
+
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current
+    const entry = getListEntry(listKey)
+    if (!scroll || entry?.tweets !== tweets) return
+    if (pane === 'summary' && entry.position?.browseTop !== undefined) {
+      scroll.scrollTo(entry.position.browseTop)
+      return
+    }
+    const card = cards.current[entry.focusedIndex]
+    if (!card?.yogaNode) return
+    // Relative offsets survive wrapping changes above the selected post.
+    const offset = entry.position?.[pane] ?? 0
+    const height = card.yogaNode.getComputedHeight()
+    const available = viewport.current ? measureElement(viewport.current).height : size.rows
+    scroll.scrollToElement(card, restoreOffset(offset, height, available))
+  }, [listKey, tweets, pane, size])
+
+  const select = useCallback((index: number) => {
+    const scroll = scrollRef.current
+    const node = cards.current[index]?.yogaNode
+    if (!scroll || !node) return
+    setFocusedIndex(listKey, index)
+    savePosition(listKey, pane, scroll.getScrollTop() - node.getComputedTop())
+  }, [listKey, pane])
+
+  function scrollTo(target: number, index?: number) {
+    const scroll = scrollRef.current
+    if (!scroll) return
+    const max = Math.max(0, scroll.getFreshScrollHeight() - scroll.getViewportHeight())
+    const top = Math.min(max, Math.max(0, target))
+    const moved = scroll.getScrollTop() !== top
+    if (moved) scroll.scrollTo(top)
+    if (index !== undefined) {
+      select(index)
+    } else if (split) {
+      if (moved) savePosition(listKey, 'browseTop', top)
+    } else if (moved) {
+      const first = cards.current.findIndex(card => {
+        const node = card?.yogaNode
+        return node && node.getComputedTop() + node.getComputedHeight() - 1 > top
       })
-    },
-    [onFocusChange],
-  )
+      if (first >= 0) select(first)
+    }
+    if (top === max && target > 0 && !loading && !error) onReachEnd?.()
+  }
 
-  // Sync internal state when controlled index changes from outside.
-  useEffect(() => {
-    if (focusedIndex !== undefined) setInternalFocus(focusedIndex)
-  }, [focusedIndex])
+  function scrollPreview(delta: number) {
+    const scroll = previewRef.current
+    if (!scroll) return
+    const max = Math.max(0, scroll.getFreshScrollHeight() - scroll.getViewportHeight())
+    const top = Math.max(0, Math.min(max, scroll.getScrollTop() + delta))
+    if (top === scroll.getScrollTop()) return
+    scroll.scrollTo(top)
+    savePosition(listKey, 'preview', top)
+  }
 
-  const scrollRef = useRef<ScrollBoxHandle | null>(null)
-  const cardRefs = useRef<Array<DOMElement | null>>([])
+  function moveBy(delta: number) {
+    const scroll = scrollRef.current
+    if (!scroll) return
+    const index = Math.min(last, Math.max(0, (getListEntry(listKey)?.focusedIndex ?? 0) + delta))
+    const node = cards.current[index]?.yogaNode
+    if (!node) return
+    const top = node.getComputedTop()
+    const bottom = top + node.getComputedHeight()
+    const height = scroll.getViewportHeight()
+    const current = scroll.getScrollTop()
+    const target = top < current ? top : Math.min(top, Math.max(current, bottom - height))
+    scrollTo(target, index)
+  }
 
-  useEffect(() => {
-    if (focused >= tweets.length) setFocused(Math.max(0, tweets.length - 1))
-  }, [focused, tweets.length, setFocused])
+  function page(direction: number) {
+    const scroll = scrollRef.current
+    if (!scroll) return
+    const delta = direction * Math.max(1, scroll.getViewportHeight() - 2)
+    if (split) scrollPreview(delta)
+    else scrollTo(scroll.getScrollTop() + delta)
+  }
 
-  // Scroll focused card into view on focus change.
-  useEffect(() => {
-    const el = cardRefs.current[focused]
-    if (el && scrollRef.current) scrollRef.current.scrollToElement(el, 1)
-  }, [focused])
-
-  const focusedTweet = tweets[focused]
-  const currentOr = useCallback(
-    (cb?: (t: Tweet) => void) => () => {
-      if (focusedTweet && cb) cb(focusedTweet)
-    },
-    [focusedTweet],
-  )
-
-  const moveBy = useCallback(
-    (delta: number) => {
-      setFocused(i => {
-        const next = Math.max(0, Math.min(tweets.length - 1, i + delta))
-        if (next === tweets.length - 1) onReachEnd?.()
-        return next
-      })
-    },
-    [tweets.length, onReachEnd, setFocused],
-  )
-
-  // Mouse wheel — explicit forwarding. Each notch moves focus by one;
-  // scroll-to-element is driven by the focus-change effect above, so the
-  // focused card stays in view.
-  useInput((_input, key) => {
-    if (key.wheelUp) moveBy(-1)
-    else if (key.wheelDown) moveBy(1)
+  const current = (action: (tweet: Tweet) => void) => () => {
+    const tweet = tweets[getListEntry(listKey)?.focusedIndex ?? 0]
+    if (tweet) action(tweet)
+  }
+  useInput((input, key, event) => {
+    if (key.wheelDown || key.wheelUp) {
+      if (split && (event.keypress.wheelColumn ?? 1) > listWidth) {
+        scrollPreview(key.wheelDown ? 1 : -1)
+        return
+      }
+      const top = scrollRef.current?.getScrollTop() ?? 0
+      scrollTo(top + (key.wheelDown ? 1 : -1))
+      return
+    }
+    // A terminal read can contain several navigation keys. Never replay a paste as actions.
+    if (event.keypress.isPasted || key.ctrl || key.meta || input.length < 2) return
+    if (input === 'gg') scrollTo(0, 0)
+    else if (/^(j+|k+)$/.test(input)) moveBy(input[0] === 'j' ? input.length : -input.length)
   })
-
-  useKeybinding('list:down', () => moveBy(1), { context: 'List' })
-  useKeybinding('list:up', () => moveBy(-1), { context: 'List' })
-  useKeybinding('list:pageDown', () => moveBy(10), { context: 'List' })
-  useKeybinding('list:pageUp', () => moveBy(-10), { context: 'List' })
-  useKeybinding('list:top', () => setFocused(0), { context: 'List' })
-  useKeybinding(
-    'list:bottom',
-    () => {
-      setFocused(Math.max(0, tweets.length - 1))
-      scrollRef.current?.scrollToBottom()
-      onReachEnd?.()
+  useKeybindings({
+    'list:down': () => moveBy(1),
+    'list:up': () => moveBy(-1),
+    'list:pageDown': () => page(1),
+    'list:pageUp': () => page(-1),
+    'list:top': () => scrollTo(0, 0),
+    'list:bottom': () => scrollTo(Infinity, last),
+    'list:open': current(actions.onOpen),
+    'list:media': current(actions.onMedia),
+    'list:like': current(actions.onLike),
+    'list:retweet': current(actions.onRetweet),
+    'list:bookmark': current(actions.onBookmark),
+    'list:reply': current(actions.onReply),
+    'list:quote': current(actions.onQuote),
+    'list:follow': current(actions.onFollow),
+    'list:copyLink': current(actions.onCopyLink),
+    'list:copyText': current(actions.onCopyText),
+    'list:unlike': current(t => void unlikeTweet(t.id, mutateTweetEverywhere)),
+    'list:unretweet': current(t => void unretweetTweet(t.id, mutateTweetEverywhere)),
+    'list:unbookmark': current(t => void unbookmarkTweet(t.id, mutateTweetEverywhere)),
+    'list:unfollow': current(t => void unfollowUser(t.author.screenName)),
+    'list:search': () => {
+      if (currentScreen().kind === 'search') return false
+      replaceRoot('search', { kind: 'search' })
+      updateSearch({ inputting: true })
+      setActiveTab('search')
     },
-    { context: 'List' },
-  )
-  useKeybinding('list:open', currentOr(onOpen), { context: 'List' })
-  useKeybinding('list:media', currentOr(onMedia), { context: 'List' })
-  useKeybinding('list:like', currentOr(onLike), { context: 'List' })
-  useKeybinding('list:retweet', currentOr(onRetweet), { context: 'List' })
-  useKeybinding('list:bookmark', currentOr(onBookmark), { context: 'List' })
-  useKeybinding('list:reply', currentOr(onReply), { context: 'List' })
-  useKeybinding('list:quote', currentOr(onQuote), { context: 'List' })
-  useKeybinding('list:follow', currentOr(onFollow), { context: 'List' })
-  useKeybinding('list:copyLink', currentOr(onCopyLink), { context: 'List' })
-  useKeybinding('list:copyText', currentOr(onCopyText), { context: 'List' })
-  useKeybinding('app:refresh', () => onRefresh?.(), { context: 'Global' })
+    'app:refresh': () => {
+      if (split && selected) invalidateList(`replies:${selected.id}`)
+      onRefresh()
+    },
+  }, { context: 'List' })
 
-  if (error && tweets.length === 0) {
+  if (!tweets.length) {
     return (
-      <Box flexDirection="column" padding={2} gap={1}>
-        <Text color="error">Error: {error}</Text>
-        <Text color={TW_DIM}>Press Ctrl+R to retry.</Text>
-      </Box>
-    )
-  }
-
-  if (loading && tweets.length === 0) {
-    return (
-      <Box padding={2}>
-        <LoadingLine label="Loading timeline" />
-      </Box>
-    )
-  }
-
-  if (!loading && tweets.length === 0) {
-    return (
-      <Box padding={2}>
-        <Text color={TW_DIM}>{emptyMessage ?? 'No tweets.'}</Text>
+      <Box padding={2} flexDirection="column">
+        {error ? <Text color="error">Error: {error} · Ctrl+R to retry</Text>
+          : loading ? <LoadingLine label={detail ? 'Loading tweet' : 'Loading timeline'} />
+          : <Text color={colors.dim}>{emptyMessage ?? 'No tweets.'}</Text>}
       </Box>
     )
   }
 
   return (
-    <ScrollBox ref={scrollRef} flexDirection="column" flexGrow={1}>
-      {tweets.map((t, i) => {
-        // Backfill / pagination races can occasionally insert undefined slots.
-        // Skip rather than crash on `.id` access.
-        if (!t) return null
-        return (
-          <Box
-            key={t.id}
-            ref={el => {
-              cardRefs.current[i] = el
-            }}
-            flexShrink={0}
-            flexDirection="column"
-          >
-            <TweetCard
-              tweet={t}
-              isFocused={i === focused}
-              onOpen={onOpen}
-              onMedia={onMedia}
-              onProfile={onProfile}
-            />
-          </Box>
-        )
-      })}
-      {loading && (
-        <Box padding={1} flexDirection="row" gap={1}>
-          <Spinner />
-          <Text color={TW_DIM}>Loading more…</Text>
+    <Box ref={viewport} flexDirection="row" flexGrow={1} flexBasis={0} justifyContent="center">
+      <ScrollBox ref={scrollRef} width={listWidth} flexShrink={0} flexDirection="column" stickyScroll={false}>
+        {tweets.map((tweet, i) => (
+          <React.Fragment key={tweet.id}>
+            <Box
+              ref={el => { cards.current[i] = el }}
+              flexShrink={0}
+              flexDirection="column"
+              paddingY={split ? 0 : 1}
+              backgroundColor={!split && i === focused ? colors.selectedBackground : undefined}
+              borderStyle={i && !(detail && i === 1) ? 'single' : undefined}
+              borderColor={colors.divider}
+              borderBottom={false}
+              borderLeft={false}
+              borderRight={false}
+            >
+              {split ? (
+                <TweetSummary width={listWidth} tweet={tweet} index={i} selected={i === focused} onSelect={select} />
+              ) : (
+                <TweetCard width={listWidth} tweet={tweet} isFocused={i === focused} {...actions} />
+              )}
+            </Box>
+            {detail && i === 0 && (
+              <Box paddingX={2} paddingTop={1} gap={1} borderStyle="single" borderColor={colors.divider}
+                borderLeft={false} borderRight={false} borderBottom={false}>
+                <Text color={colors.blue} bold>Replies · {last}</Text>
+                {loading && <Spinner />}
+              </Box>
+            )}
+          </React.Fragment>
+        ))}
+        {error && <Box paddingX={2}><Text color="error">Error: {error} · Ctrl+R to retry</Text></Box>}
+        {loading && !detail && <Box padding={1}><LoadingLine label="Loading more…" /></Box>}
+      </ScrollBox>
+      {split && selected && (
+        <Box flexGrow={1} flexBasis={0} flexDirection="column" borderStyle="single" borderColor={colors.divider}
+          borderTop={false} borderRight={false} borderBottom={false}>
+          <ThreadPreview key={selected.id} tweet={selected} listKey={listKey} scrollRef={previewRef}
+            width={readerWidth} actions={actions} />
         </Box>
       )}
-    </ScrollBox>
+    </Box>
   )
 }

@@ -2,7 +2,6 @@ import indentString from 'indent-string'
 import { applyTextStyles } from './colorize.js'
 import type { DOMElement } from './dom.js'
 import getMaxWidth from './get-max-width.js'
-import type { Rectangle } from './layout/geometry.js'
 import { LayoutDisplay, LayoutEdge, type LayoutNode } from './layout/node.js'
 import { nodeCache, pendingClears } from './node-cache.js'
 import type Output from './output.js'
@@ -50,18 +49,8 @@ export function didLayoutShift(): boolean {
 export type ScrollHint = { top: number; bottom: number; delta: number }
 let scrollHint: ScrollHint | null = null
 
-// Rects of position:absolute nodes from the PREVIOUS frame, used by
-// ScrollBox's blit+shift third-pass repair (see usage site). Recorded at
-// three paths — full-render nodeCache.set, node-level blit early-return,
-// blitEscapingAbsoluteDescendants — so clean-overlay consecutive scrolls
-// still have the rect.
-let absoluteRectsPrev: Rectangle[] = []
-let absoluteRectsCur: Rectangle[] = []
-
 export function resetScrollHint(): void {
   scrollHint = null
-  absoluteRectsPrev = absoluteRectsCur
-  absoluteRectsCur = []
 }
 
 export function getScrollHint(): ScrollHint | null {
@@ -144,7 +133,7 @@ function drainAdaptive(
         : SCROLL_STEP_HIGH
   applied += sign * step
   const rem = abs - step
-  // Cap total at innerHeight-1 so DECSTBM blit+shift fast path fires
+  // Cap total at innerHeight-1 so a DECSTBM hint can be emitted
   // (matches drainProportional). Excess stays in pendingScrollDelta.
   const cap = Math.max(1, innerHeight - 1)
   const totalAbs = Math.abs(applied)
@@ -158,7 +147,7 @@ function drainAdaptive(
 }
 
 // Native proportional drain. step = max(MIN, floor(abs*3/4)), capped at
-// innerHeight-1 so DECSTBM + blit+shift fast path fire.
+// innerHeight-1 so a DECSTBM hint can be emitted.
 function drainProportional(
   node: DOMElement,
   pending: number,
@@ -435,8 +424,7 @@ function renderNodeToOutput(
 
     // Left and top positions in Yoga are relative to their parent node
     const x = offsetX + yogaNode.getComputedLeft()
-    const yogaTop = yogaNode.getComputedTop()
-    let y = offsetY + yogaTop
+    let y = offsetY + yogaNode.getComputedTop()
     const width = yogaNode.getComputedWidth()
     const height = yogaNode.getComputedHeight()
 
@@ -469,9 +457,6 @@ function renderNodeToOutput(
       const fw = Math.floor(width)
       const fh = Math.floor(height)
       output.blit(prevScreen, fx, fy, fw, fh)
-      if (node.style.position === 'absolute') {
-        absoluteRectsCur.push(cached)
-      }
       // Absolute descendants can paint outside this node's layout bounds
       // (e.g. a slash menu with position='absolute' bottom='100%' floats
       // above). If a dirty clipped sibling re-rendered and overwrote those
@@ -534,7 +519,7 @@ function renderNodeToOutput(
     // y+1, not y). HelpV2's third shortcuts column hits this — skipping
     // unconditionally drops "ctrl + z to suspend" from /help output.
     if (height === 0 && siblingSharesY(node, yogaNode)) {
-      nodeCache.set(node, { x, y, width, height, top: yogaTop })
+      nodeCache.set(node, { x, y, width, height })
       node.dirty = false
       return
     }
@@ -762,7 +747,8 @@ function renderNodeToOutput(
         // transiently SHRINK scrollHeight (tail unmount + stale heightCache
         // spacer) making scrollTop >= prevMaxScroll true by artifact, not
         // because the user was at bottom.
-        const grew = scrollHeight >= prevScrollHeight
+        // An explicitly non-sticky reader keeps its position when the next page arrives.
+        const grew = node.attributes['stickyScroll'] !== false && scrollHeight >= prevScrollHeight
         const atBottom = shouldFollowScrollOnGrowth({
           sticky,
           grew,
@@ -861,296 +847,36 @@ function renderNodeToOutput(
           // offset applied, then render its children with culling.
           const contentX = x + contentYoga.getComputedLeft()
           const contentY = y + contentYoga.getComputedTop() - scrollTop
-          // layoutShifted detection gap: when scrollTop moves by >= viewport
-          // height (batched PageUps, fast wheel), every visible child gets
-          // culled (cache dropped) and every newly-visible child has no
-          // cache — so the children's positionChanged check can't fire.
-          // The content wrapper's cached y (which encodes -scrollTop) is
-          // the only node that survives to witness the scroll.
-          const contentCached = nodeCache.get(content)
-          let hint: ScrollHint | null = null
-          if (contentCached && contentCached.y !== contentY) {
-            // delta = newScrollTop - oldScrollTop (positive = scrolled down).
-            // Capture a DECSTBM hint if the container itself didn't move
-            // and the shift fits within the viewport — otherwise the full
-            // rewrite is needed anyway, and layoutShifted stays the fallback.
-            const delta = contentCached.y - contentY
-            const regionTop = Math.floor(y + contentYoga.getComputedTop())
-            const regionBottom = regionTop + innerHeight - 1
+          const previous = nodeCache.get(content)
+          const scrolled = previous && previous.y !== contentY
+          if (scrolled) {
+            // The terminal scroll region spans entire rows, including any neighboring pane.
+            const delta = previous.y - contentY
+            const top = Math.floor(y + contentYoga.getComputedTop())
             if (
-              cached?.y === y &&
-              cached.height === height &&
-              innerHeight > 0 &&
+              !positionChanged &&
+              contentX === 0 &&
+              contentYoga.getComputedWidth() === output.width &&
               Math.abs(delta) < innerHeight
             ) {
-              hint = { top: regionTop, bottom: regionBottom, delta }
-              scrollHint = hint
-            } else {
-              layoutShifted = true
+              scrollHint = { top, bottom: top + innerHeight - 1, delta }
             }
+            layoutShifted = true
           }
-          // Fast path: scroll (hint captured) with usable prevScreen.
-          // Blit prevScreen's scroll region into next.screen, shift in-place
-          // by delta (mirrors DECSTBM), then render ONLY the edge rows. The
-          // nested clip keeps child writes out of stable rows — a tall child
-          // that spans edge+stable still renders but stable cells are
-          // clipped, preserving the blit. Avoids re-rendering every visible
-          // child (expensive for long syntax-highlighted transcripts).
-          //
-          // When content.dirty (e.g. streaming text at the bottom of the
-          // scroll), we still use the fast path — the dirty child is almost
-          // always in the edge rows (the bottom, where new content appears).
-          // After edge rendering, any dirty children in stable rows are
-          // re-rendered in a second pass to avoid showing stale blitted
-          // content.
-          //
-          // Guard: the fast path only handles pure scroll or bottom-append.
-          // Child removal/insertion changes the content height in a way that
-          // doesn't match the scroll delta — fall back to the full path so
-          // removed children don't leave stale cells and shifted siblings
-          // render at their new positions.
-          const scrollHeight = contentYoga.getComputedHeight()
-          const prevHeight = contentCached?.height ?? scrollHeight
-          const heightDelta = scrollHeight - prevHeight
-          const safeForFastPath =
-            !hint ||
-            heightDelta === 0 ||
-            (hint.delta > 0 && heightDelta === hint.delta)
-          // scrollHint is set above when hint is captured. If safeForFastPath
-          // is false the full path renders a next.screen that doesn't match
-          // the DECSTBM shift — emitting DECSTBM leaves stale rows (seen as
-          // content bleeding through during scroll-up + streaming). Clear it.
-          if (!safeForFastPath) scrollHint = null
-          if (hint && prevScreen && safeForFastPath) {
-            const { top, bottom, delta } = hint
-            const w = Math.floor(width)
-            output.blit(prevScreen, Math.floor(x), top, w, bottom - top + 1)
-            output.shift(top, bottom, delta)
-            // Edge rows: new content entering the viewport.
-            const edgeTop = delta > 0 ? bottom - delta + 1 : top
-            const edgeBottom = delta > 0 ? bottom : top - delta - 1
-            output.clear({
-              x: Math.floor(x),
-              y: edgeTop,
-              width: w,
-              height: edgeBottom - edgeTop + 1,
-            })
-            output.clip({
-              x1: undefined,
-              x2: undefined,
-              y1: edgeTop,
-              y2: edgeBottom + 1,
-            })
-            // Snapshot dirty children before the first pass — the first
-            // pass clears dirty flags, and edge-spanning children would be
-            // missed by the second pass without this snapshot.
-            const dirtyChildren = content.dirty
-              ? new Set(content.childNodes.filter(c => (c as DOMElement).dirty))
-              : null
-            renderScrolledChildren(
-              content,
-              output,
-              contentX,
-              contentY,
-              hasRemovedChild,
-              undefined,
-              // Cull to edge in child-local coords (inverse of contentY offset).
-              edgeTop - contentY,
-              edgeBottom + 1 - contentY,
-              boxBackgroundColor,
-              true,
-            )
-            output.unclip()
 
-            // Second pass: re-render children in stable rows whose screen
-            // position doesn't match where the shift put their old pixels.
-            // Covers TWO cases:
-            //   1. Dirty children — their content changed, blitted pixels are
-            //      stale regardless of position.
-            //   2. Clean children BELOW a middle-growth point — when a dirty
-            //      sibling above them grows, their yogaTop increases but
-            //      scrollTop increases by the same amount (sticky), so their
-            //      screenY is CONSTANT. The shift moved their old pixels to
-            //      screenY-delta (wrong); they should stay at screenY. Without
-            //      this, the spinner/tmux-monitor ghost at shifted positions
-            //      during streaming (e.g. triple spinner, pill duplication).
-            //   For bottom-append (the common case), all clean children are
-            //   ABOVE the growth point; their screenY decreased by delta and
-            //   the shift put them at the right place — skipped here, fast
-            //   path preserved.
-            if (dirtyChildren) {
-              const edgeTopLocal = edgeTop - contentY
-              const edgeBottomLocal = edgeBottom + 1 - contentY
-              const spaces = ' '.repeat(w)
-              // Track cumulative height change of children iterated so far.
-              // A clean child's yogaTop is unchanged iff this is zero (no
-              // sibling above it grew/shrank/mounted). When zero, the skip
-              // check cached.y−delta === screenY reduces to delta === delta
-              // (tautology) → skip without yoga reads. Restores O(dirty)
-              // that #24536 traded away: for bottom-append the dirty child
-              // is last (all clean children skip); for virtual-scroll range
-              // shift the topSpacer shrink + new-item heights self-balance
-              // to zero before reaching the clean block. Middle-growth
-              // leaves shift non-zero → clean children after the growth
-              // point fall through to yoga + the fine-grained check below,
-              // preserving the ghost-box fix.
-              let cumHeightShift = 0
-              for (const childNode of content.childNodes) {
-                const childElem = childNode as DOMElement
-                const isDirty = dirtyChildren.has(childNode)
-                if (!isDirty && cumHeightShift === 0) {
-                  if (nodeCache.has(childElem)) continue
-                  // Uncached = culled last frame, now re-entering. blit
-                  // never painted it → fall through to yoga + render.
-                  // Height unchanged (clean), so cumHeightShift stays 0.
-                }
-                const cy = childElem.yogaNode
-                if (!cy) continue
-                const childTop = cy.getComputedTop()
-                const childH = cy.getComputedHeight()
-                const childBottom = childTop + childH
-                if (isDirty) {
-                  const prev = nodeCache.get(childElem)
-                  cumHeightShift += childH - (prev ? prev.height : 0)
-                }
-                // Skip culled children (outside viewport)
-                if (
-                  childBottom <= scrollTop ||
-                  childTop >= scrollTop + innerHeight
-                )
-                  continue
-                // Skip children entirely within edge rows (already rendered)
-                if (childTop >= edgeTopLocal && childBottom <= edgeBottomLocal)
-                  continue
-                const screenY = Math.floor(contentY + childTop)
-                // Clean children reaching here have cumHeightShift ≠ 0 OR
-                // no cache. Re-check precisely: cached.y − delta is where
-                // the shift left old pixels; if it equals new screenY the
-                // blit is correct (shift re-balanced at this child, or
-                // yogaTop happens to net out). No cache → blit never
-                // painted it → render.
-                if (!isDirty) {
-                  const childCached = nodeCache.get(childElem)
-                  if (
-                    childCached &&
-                    Math.floor(childCached.y) - delta === screenY
-                  ) {
-                    continue
-                  }
-                }
-                // Wipe this child's region with spaces to overwrite stale
-                // blitted content — output.clear() only expands damage and
-                // cannot zero cells that the blit already wrote.
-                const screenBottom = Math.min(
-                  Math.floor(contentY + childBottom),
-                  Math.floor((y1 ?? y) + padTop + innerHeight),
-                )
-                if (screenY < screenBottom) {
-                  const fill = Array(screenBottom - screenY)
-                    .fill(spaces)
-                    .join('\n')
-                  output.write(Math.floor(x), screenY, fill)
-                  output.clip({
-                    x1: undefined,
-                    x2: undefined,
-                    y1: screenY,
-                    y2: screenBottom,
-                  })
-                  renderNodeToOutput(childElem, output, {
-                    offsetX: contentX,
-                    offsetY: contentY,
-                    prevScreen: undefined,
-                    inheritedBackgroundColor: boxBackgroundColor,
-                  })
-                  output.unclip()
-                }
-              }
-            }
-
-            // Third pass: repair rows where shifted copies of absolute
-            // overlays landed. The blit copied prevScreen cells INCLUDING
-            // overlay pixels (overlays render AFTER this ScrollBox so they
-            // painted into prevScreen's scroll region). After shift, those
-            // pixels sit at (rect.y - delta) — neither edge render nor the
-            // overlay's own re-render covers them. Wipe and re-render
-            // ScrollBox content so the diff writes correct cells.
-            const spaces = absoluteRectsPrev.length ? ' '.repeat(w) : ''
-            for (const r of absoluteRectsPrev) {
-              if (r.y >= bottom + 1 || r.y + r.height <= top) continue
-              const shiftedTop = Math.max(top, Math.floor(r.y) - delta)
-              const shiftedBottom = Math.min(
-                bottom + 1,
-                Math.floor(r.y + r.height) - delta,
-              )
-              // Skip if entirely within edge rows (already rendered).
-              if (shiftedTop >= edgeTop && shiftedBottom <= edgeBottom + 1)
-                continue
-              if (shiftedTop >= shiftedBottom) continue
-              const fill = Array(shiftedBottom - shiftedTop)
-                .fill(spaces)
-                .join('\n')
-              output.write(Math.floor(x), shiftedTop, fill)
-              output.clip({
-                x1: undefined,
-                x2: undefined,
-                y1: shiftedTop,
-                y2: shiftedBottom,
-              })
-              renderScrolledChildren(
-                content,
-                output,
-                contentX,
-                contentY,
-                hasRemovedChild,
-                undefined,
-                shiftedTop - contentY,
-                shiftedBottom - contentY,
-                boxBackgroundColor,
-                true,
-              )
-              output.unclip()
-            }
-          } else {
-            // Full path. Two sub-cases:
-            //
-            // Scrolled without a usable hint (big jump, container moved):
-            // child positions in prevScreen are stale. Clear the viewport
-            // and disable blit so children don't restore shifted content.
-            //
-            // No scroll (spinner tick, content edit): child positions in
-            // prevScreen are still valid. Skip the viewport clear and pass
-            // prevScreen so unchanged children blit. Dirty children already
-            // self-clear via their own cached-rect clear. Without this, a
-            // spinner inside ScrollBox forces a full-content rewrite every
-            // frame — on wide terminals over tmux (no BSU/ESU) the
-            // bandwidth crosses the chunk boundary and the frame tears.
-            const scrolled = contentCached && contentCached.y !== contentY
-            if (scrolled && y1 !== undefined && y2 !== undefined) {
-              output.clear({
-                x: Math.floor(x),
-                y: Math.floor(y1),
-                width: Math.floor(width),
-                height: Math.floor(y2 - y1),
-              })
-            }
-            // positionChanged (ScrollBox height shrunk — pill mount) means a
-            // child spanning the old bottom edge would blit its full cached
-            // rect past the new clip. output.ts clips blits now, but also
-            // disable prevScreen here so the partial-row child re-renders at
-            // correct bounds instead of blitting a clipped (truncated) old
-            // rect.
-            renderScrolledChildren(
-              content,
-              output,
-              contentX,
-              contentY,
-              hasRemovedChild,
-              scrolled || positionChanged ? undefined : prevScreen,
-              scrollTop,
-              scrollTop + innerHeight,
-              boxBackgroundColor,
-            )
-          }
+          // Even with hardware scrolling, visible nodes need current screen coordinates
+          // for clicks and hover. Reuse previous cells only when the viewport is unchanged.
+          renderScrolledChildren(
+            content,
+            output,
+            contentX,
+            contentY,
+            hasRemovedChild,
+            scrolled || positionChanged ? undefined : prevScreen,
+            scrollTop,
+            scrollTop + innerHeight,
+            boxBackgroundColor,
+          )
           nodeCache.set(content, {
             x: contentX,
             y: contentY,
@@ -1224,11 +950,7 @@ function renderNodeToOutput(
     }
 
     // Cache layout bounds for dirty tracking
-    const rect = { x, y, width, height, top: yogaTop }
-    nodeCache.set(node, rect)
-    if (node.style.position === 'absolute') {
-      absoluteRectsCur.push(rect)
-    }
+    nodeCache.set(node, { x, y, width, height })
     node.dirty = false
   }
 }
@@ -1358,7 +1080,6 @@ function blitEscapingAbsoluteDescendants(
     if (elem.style.position === 'absolute') {
       const cached = nodeCache.get(elem)
       if (cached) {
-        absoluteRectsCur.push(cached)
         const cx = Math.floor(cached.x)
         const cy = Math.floor(cached.y)
         const cw = Math.floor(cached.width)
@@ -1391,53 +1112,15 @@ function renderScrolledChildren(
   scrollTopY: number,
   scrollBottomY: number,
   inheritedBackgroundColor: Color | undefined,
-  // When true (DECSTBM fast path), culled children keep their cache —
-  // the blit+shift put stable rows in next.screen so stale cache is
-  // never read. Avoids walking O(total_children * subtree_depth) per frame.
-  preserveCulledCache = false,
 ): void {
   let seenDirtyChild = false
-  // Track cumulative height shift of dirty children iterated so far. When
-  // zero, a clean child's yogaTop is unchanged (no sibling above it grew),
-  // so cached.top is fresh and the cull check skips yoga. Bottom-append
-  // has the dirty child last → all prior clean children hit cache →
-  // O(dirty) not O(mounted). Middle-growth leaves shift non-zero after
-  // the dirty child → subsequent children yoga-read (needed for correct
-  // culling since their yogaTop shifted).
-  let cumHeightShift = 0
   for (const childNode of node.childNodes) {
     const childElem = childNode as DOMElement
     const cy = childElem.yogaNode
     if (cy) {
-      const cached = nodeCache.get(childElem)
-      let top: number
-      let height: number
-      if (
-        cached?.top !== undefined &&
-        !childElem.dirty &&
-        cumHeightShift === 0
-      ) {
-        top = cached.top
-        height = cached.height
-      } else {
-        top = cy.getComputedTop()
-        height = cy.getComputedHeight()
-        if (childElem.dirty) {
-          cumHeightShift += height - (cached ? cached.height : 0)
-        }
-        // Refresh cached top so next frame's cumShift===0 path stays
-        // correct. For culled children with preserveCulledCache=true this
-        // is the ONLY refresh point — without it, a middle-growth frame
-        // leaves stale tops that misfire next frame.
-        if (cached) cached.top = top
-      }
-      const bottom = top + height
-      if (bottom <= scrollTopY || top >= scrollBottomY) {
-        // Culled — outside visible window. Drop stale cache entries from
-        // the subtree so when this child re-enters it doesn't fire clears
-        // at positions now occupied by siblings. The viewport-clear on
-        // scroll-change handles the visible-area repaint.
-        if (!preserveCulledCache) dropSubtreeCache(childElem)
+      const top = cy.getComputedTop()
+      if (top >= scrollBottomY || top + cy.getComputedHeight() <= scrollTopY) {
+        if (nodeCache.has(childElem)) dropSubtreeCache(childElem)
         continue
       }
     }

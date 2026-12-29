@@ -26,11 +26,12 @@
 ## Features
 
 - **Full-screen alt-screen rendering** — like vim/htop, doesn't scroll your shell history. Clean exit restores the terminal.
-- **Mouse first-class** — click tabs, tweets, `@handle`s, media thumbnails; wheel scroll moves focus through the list.
+- **Mouse controls** — scroll one terminal row per wheel event. Click tabs, tweets, authors, mentions, or photo thumbnails.
+- **Pagination** — Feed and Bookmarks load the next page when you reach the bottom and the server returns a cursor.
 - **vim-like keys** — `j`/`k`/`gg`/`G`/`space` for movement; `l`/`t`/`b` for like/retweet/bookmark; `r`/`Shift+Q` for reply/quote; `/` for search; `?` for help.
-- **Inline image previews** — halfblock (▀) thumbnails in the feed, plus a native-protocol full-size viewer on `i` for iTerm2 / Kitty / Ghostty / WezTerm, with halfblock fallback elsewhere.
-- **Stale-while-revalidate caching** — going back from a tweet detail doesn't refetch; per-list focus index is preserved.
-- **Optimistic writes** — like/retweet/bookmark update locally on the tap, then reconcile; errors roll back with a toast.
+- **Inline image previews** — thumbnails and the photo viewer use the iTerm2 or Kitty graphics protocol when detected, with halfblock (▀) rendering elsewhere.
+- **Stale-while-revalidate caching** — return to the same list position and focus. Fresh results appear immediately, and stale results refresh in the background.
+- **Optimistic writes** — likes, retweets, and bookmarks update locally. A failed request rolls back the count and shows a toast.
 - **Compose** — multiline editor for new tweets, replies, and quote tweets, with image attachments (up to 4).
 
 Tweet detail currently loads in two stages:
@@ -43,56 +44,55 @@ This reply-depth limit is intentional for latency. Making tweet-detail reply pag
 ## Requirements
 
 - **Bun** ≥ 1.3 (`curl -fsSL https://bun.sh/install | bash`)
-- **Compatible `twitter` CLI** with daemon + `--pages` support.
-  During source development, the maintained copy lives in [`vendor/twitter-cli`](./vendor/twitter-cli).
-  For packaged/global `x-tui` installs, keep a compatible `twitter` binary on `PATH` or set `X_TUI_TWITTER_CMD`.
-- Login flow runs separately:
-  ```bash
-  # repo development
-  cd vendor/twitter-cli
-  uv sync
-  ./.venv/bin/twitter auth login
-  ./.venv/bin/twitter status  # should print "Authenticated as @you"
-
-  # packaged/global x-tui installs
-  uv tool install twitter-cli
-  twitter auth login
-  twitter status              # should print "Authenticated as @you"
-  ```
-- A terminal that supports SGR mouse tracking. iTerm2, Kitty, Ghostty, WezTerm, Alacritty, and Windows Terminal all work. Apple Terminal works too but without inline image protocols.
+- **Python** ≥ 3.10 and [uv](https://docs.astral.sh/uv/) for the repository's [twitter-cli](./vendor/twitter-cli). This version includes the `daemon` command and the `tweet --pages` option used by x-tui.
+- An interactive terminal. Mouse controls require SGR mouse tracking.
 
 ## Install
 
-```bash
-# Globally via npm — recommended
-npm install -g x-tui
-x-tui
-
-# One-off via npx
-npx x-tui
-```
-
-Or run from source:
+Set up the Python CLI for both source and npm installs. Sign in to x.com in a supported browser, then run these commands in a POSIX shell to install the CLI and check your session.
 
 ```bash
 git clone https://github.com/iola1999/x-tui
 cd x-tui
-bun install
-cd vendor/twitter-cli && uv sync && cd ../..
+uv sync --directory vendor/twitter-cli --locked
+./vendor/twitter-cli/.venv/bin/twitter status
+```
+
+Run from source in the same directory. Both `bun run dev` and the local `dist/cli.js` build find the repository CLI automatically.
+
+```bash
+bun install --frozen-lockfile
 bun run dev
 ```
 
-When `vendor/twitter-cli/.venv/bin/twitter` exists, `x-tui` will prefer it automatically.
+The npm package ships the TUI only. For npm or npx, point `X_TUI_TWITTER_CMD` at the CLI you just installed. Set the variable from the repository root and keep the virtual environment in place.
+
+```bash
+export X_TUI_TWITTER_CMD="$PWD/vendor/twitter-cli/.venv/bin/twitter"
+
+# Global install
+npm install -g x-tui
+x-tui
+
+# One-off run
+npx x-tui
+```
+
+## Timeline layout
+
+Feed, Bookmarks, search results and user posts switch layouts as you resize the terminal. Below 128 columns the list shows full posts separated by thin rules. At 128 columns and above, the left pane uses 34% of the width for summaries. The right pane shows the selected post, photos and the first page of replies. Body text uses up to 96 columns.
+
+Click a summary or press `j` / `k` to change the selection. The post appears immediately. For posts with replies, the preview waits 300 ms before requesting the thread so rapid navigation skips intermediate posts. Press `Enter` for a dedicated thread view and `Esc` to return.
 
 ## Keyboard reference
 
-Global:
+Global shortcuts apply outside text input. `Ctrl+C` also works while typing.
 
 | Key            | Action                        |
 | -------------- | ----------------------------- |
 | `1` `2` `3` `4`| Feed / Search / Bookmarks / Profile |
 | `?`            | Help overlay                  |
-| `Ctrl+R`       | Refresh current screen        |
+| `Ctrl+R`       | Refresh a list or tweet, or retry after a sign-in error |
 | `Ctrl+N`       | Compose new tweet             |
 | `Esc`          | Back (pop current screen)     |
 | `q` / `Ctrl+C` | Quit                          |
@@ -103,9 +103,9 @@ Inside any list (Feed / Bookmarks / Search / User posts / Replies):
 | --------------- | -------------------------------- |
 | `j` / `k`       | Move focus down / up             |
 | `↓` / `↑`       | Same                             |
-| `Space` / `PgDn`| Page down (10 rows)              |
-| `PgUp`          | Page up                          |
-| `gg` / `G`      | Jump to top / bottom             |
+| `Space` / `PgDn`| Page down in the reader when split, otherwise in the list |
+| `PgUp`          | Page up in the reader when split, otherwise in the list |
+| `gg` / `G`      | Jump to top / bottom of loaded tweets |
 | `Enter`         | Open tweet detail                |
 | `i`             | Open media viewer                |
 | `l` / `Shift+L` | Like / unlike                    |
@@ -115,7 +115,10 @@ Inside any list (Feed / Bookmarks / Search / User posts / Replies):
 | `Shift+Q`       | Quote focused tweet              |
 | `f` / `Shift+F` | Follow / unfollow author         |
 | `y`             | Copy tweet link (OSC 52)         |
-| `/`             | Focus search input (on Search)   |
+| `Shift+Y`       | Copy text and link (OSC 52)      |
+| `/`             | Open Search and edit the query   |
+
+In Search, press `Enter` to submit the query or `Esc` to discard edits. With the input closed, use `O` to switch between Latest and Top, `I` to toggle images, and `U` to toggle links. Returning from a tweet restores the query and filters.
 
 Compose (new / reply / quote):
 
@@ -124,7 +127,7 @@ Compose (new / reply / quote):
 | (typing)    | Append characters             |
 | `Enter`     | Insert newline                |
 | `Ctrl+Enter`| Send                          |
-| `Ctrl+I`    | Add image path                |
+| `Ctrl+I` / `Tab` | Add image path             |
 | `Esc`       | Cancel                        |
 
 Image viewer:
@@ -137,21 +140,22 @@ Image viewer:
 
 Mouse:
 
-- Click a tab in the top bar → switch tab
-- Click a tweet → open detail
-- Click an `@handle` in any text → open that user's profile
-- Click a URL in a tweet → follow via OSC 8 (or system browser)
-- Wheel scroll anywhere in a list → moves focus
+- Click a tab to switch views while browsing.
+- Click tweet text to open the detail view. Blank space around the text leaves the current view open.
+- Click the author or an `@handle` to open the profile. Other links open in your browser.
+- Click a photo thumbnail to open that photo.
+- Drag to select text and release to copy it.
+- Scroll one row per wheel event. In split view, scrolling the left pane keeps the current post open even when its summary leaves the screen. Click a summary or use the navigation keys to select another post. In the single column, focus follows the first visible tweet.
 
 ## Environment variables
 
 | Variable                        | Effect                                                               |
 | ------------------------------- | -------------------------------------------------------------------- |
-| `X_TUI_NO_FLICKER=0`            | Disable alt-screen (falls back to scrollback; mainly for debugging). |
+| `X_TUI_NO_FLICKER=0`            | Exit with status 1 before rendering. Non-interactive input or output also exits with status 1. |
 | `X_TUI_DISABLE_MOUSE=1`         | Keep alt-screen but skip SGR mouse tracking.                         |
 | `X_TUI_DISABLE_MOUSE_CLICKS=1`  | Keep wheel scroll but ignore clicks/drags.                           |
-| `X_TUI_IMAGE_PROTOCOL=<p>`      | Force image protocol: `iterm2` / `kitty` / `sixel` / `halfblock` / `auto`. |
-| `X_TUI_ASSUME_SIXEL=1`          | Hint that the current terminal supports sixel.                       |
+| `X_TUI_IMAGE_PROTOCOL=<p>`      | Choose `iterm2`, `kitty`, `halfblock`, or `auto` (default). |
+| `X_TUI_ASSUME_SIXEL=1`          | Hint that the terminal supports Sixel. The current renderer uses halfblock for Sixel. |
 | `X_TUI_CACHE_DIR=<path>`        | Override media cache dir (default `~/.cache/x-tui/media`).          |
 | `X_TUI_TWITTER_CMD=<path>`      | Override the `twitter` executable name/path.                         |
 | `X_TUI_TWITTER_TRANSPORT=spawn` | Disable the resident `twitter daemon` process and force one-shot CLI calls. |
@@ -160,7 +164,7 @@ Mouse:
 ## Development
 
 ```bash
-bun run dev         # watch entrypoint
+bun run dev         # run the TUI from source
 bun run typecheck   # tsc --noEmit (strict)
 bun test            # unit tests
 bun run build       # production build → dist/

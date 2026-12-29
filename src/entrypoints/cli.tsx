@@ -1,10 +1,9 @@
 #!/usr/bin/env bun
-import React from 'react'
-import { wrappedRender as render } from '@anthropic/ink'
+import { wrappedRender as render, setAppCallbacks } from '@anthropic/ink'
 import { onExit } from 'signal-exit'
 import { appendFileSync } from 'node:fs'
 import { App } from '../App.js'
-import { isFullscreenActive } from '../utils/fullscreen.js'
+import { isFullscreenActive, isMouseClicksDisabled } from '../utils/fullscreen.js'
 
 const DEBUG_SHUTDOWN = process.env.X_TUI_DEBUG_SHUTDOWN === '1'
 const shutdownT0 = Date.now()
@@ -27,14 +26,12 @@ onExit(() => {
 
 async function main(): Promise<void> {
   if (!isFullscreenActive()) {
-    console.log(
-      'x-tui requires an interactive terminal. ' +
-        'Set X_TUI_NO_FLICKER=0 to debug in scrollback mode (not yet implemented).',
-    )
+    console.log('x-tui requires an interactive terminal with fullscreen enabled.')
     process.exitCode = 1
     return
   }
 
+  setAppCallbacks({ isMouseClicksDisabled })
   let instance: Awaited<ReturnType<typeof render>> | null = null
   let shuttingDown = false
   const shutdown = (code: number, reason: string): void => {

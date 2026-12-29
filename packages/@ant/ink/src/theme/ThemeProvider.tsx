@@ -1,6 +1,5 @@
-// x-tui patch: stub out `feature` (bun:bundle is Bun-build-only).
-const feature = (_name: string): boolean => false
-import React, {
+import type React from 'react'
+import {
   createContext,
   useContext,
   useEffect,
@@ -8,7 +7,8 @@ import React, {
   useState,
 } from 'react'
 import useStdin from '../hooks/use-stdin.js'
-import { getSystemThemeName, type SystemTheme } from './systemTheme.js'
+import { oscColor } from '../core/terminal-querier.js'
+import { getSystemThemeName, setCachedSystemTheme, themeFromOscColor } from './systemTheme.js'
 import type { ThemeName, ThemeSetting } from './theme-types.js'
 
 // -- Config persistence injection --
@@ -74,35 +74,24 @@ export function ThemeProvider({
   )
   const [previewTheme, setPreviewTheme] = useState<ThemeSetting | null>(null)
 
-  // Track terminal theme for 'auto' resolution. Seeds from $COLORFGBG (or
-  // 'dark' if unset); the OSC 11 watcher corrects it on first poll.
-  const [systemTheme, setSystemTheme] = useState<SystemTheme>(() =>
-    (initialState ?? themeSetting) === 'auto' ? getSystemThemeName() : 'dark',
-  )
-
-  // The setting currently in effect (preview wins while picker is open)
+  const [systemTheme, setSystemTheme] = useState(getSystemThemeName)
   const activeSetting = previewTheme ?? themeSetting
-
   const { internal_querier } = useStdin()
 
-  // Watch for live terminal theme changes while 'auto' is active.
-  // Positive feature() pattern so the watcher import is dead-code-eliminated
-  // in external builds.
+  // Query once on entering auto mode. Keep the initial palette if OSC 11 is unsupported.
   useEffect(() => {
-    if (feature('AUTO_THEME')) {
-      if (activeSetting !== 'auto' || !internal_querier) return
-      let cleanup: (() => void) | undefined
-      let cancelled = false
-      void import('../../utils/systemThemeWatcher.js').then(
-        ({ watchSystemTheme }) => {
-          if (cancelled) return
-          cleanup = watchSystemTheme(internal_querier, setSystemTheme)
-        },
-      )
-      return () => {
-        cancelled = true
-        cleanup?.()
-      }
+    if (activeSetting !== 'auto' || !internal_querier) return
+    let cancelled = false
+    void internal_querier.send(oscColor(11)).then(response => {
+      if (!response || cancelled) return
+      const theme = themeFromOscColor(response.data)
+      if (!theme) return
+      setCachedSystemTheme(theme)
+      setSystemTheme(theme)
+    })
+    void internal_querier.flush()
+    return () => {
+      cancelled = true
     }
   }, [activeSetting, internal_querier])
 
@@ -115,9 +104,6 @@ export function ThemeProvider({
       setThemeSetting: (newSetting: ThemeSetting) => {
         setThemeSetting(newSetting)
         setPreviewTheme(null)
-        // Switching to 'auto' restarts the watcher (activeSetting dep), whose
-        // first poll fires immediately. Seed from the cache so the OSC
-        // round-trip doesn't flash the wrong palette.
         if (newSetting === 'auto') {
           setSystemTheme(getSystemThemeName())
         }

@@ -1,20 +1,15 @@
-import React, { useCallback, useLayoutEffect } from 'react'
+import type React from 'react'
+import { useCallback, useLayoutEffect } from 'react'
 import {
   instances,
   KeybindingSetup,
   parseBindings,
   ThemeProvider,
-  useKeybinding,
   type KeybindingsLoadResult,
 } from '@anthropic/ink'
 import { FullscreenShell } from './components/FullscreenShell.js'
 import { DEFAULT_BINDINGS } from './keybindings/bindings.js'
 import { openUrl } from './utils/openUrl.js'
-
-function QuitHandler({ onQuit }: { onQuit: () => void }): React.ReactNode {
-  useKeybinding('app:quit', onQuit, { context: 'Global' })
-  return null
-}
 
 /**
  * While alt-screen + mouse tracking is active, the terminal doesn't get
@@ -59,10 +54,9 @@ export function App({ onExit }: { onExit: () => void }): React.ReactNode {
 
   return (
     <KeybindingSetup loadBindings={loadBindings} subscribeToChanges={subscribeToChanges}>
-      <ThemeProvider initialState="dark">
-        <QuitHandler onQuit={onExit} />
+      <ThemeProvider initialState="auto">
         <HyperlinkOpener />
-        <FullscreenShell />
+        <FullscreenShell onExit={onExit} />
       </ThemeProvider>
     </KeybindingSetup>
   )

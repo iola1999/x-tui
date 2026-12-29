@@ -1,27 +1,12 @@
 import { describe, expect, it } from 'bun:test'
+import sharp from 'sharp'
 import {
   buildNativeImageClearSequence,
+  buildNativeImageSequence,
   fitImageCellsIntoBox,
-  fitNativeImageBox,
   measureNativeImagePlacement,
-  measureNativeImageCellOrigin,
-  runAfterInkRenderForElement,
   resolveNativeImageProtocol,
-  resolveImageViewerMode,
-  shouldReuseNativeImagePaint,
 } from '../imageViewerNative.js'
-
-describe('resolveImageViewerMode', () => {
-  it('uses native protocol rendering for iTerm2 and Kitty-class terminals', () => {
-    expect(resolveImageViewerMode('iterm2')).toBe('native')
-    expect(resolveImageViewerMode('kitty')).toBe('native')
-  })
-
-  it('falls back to halfblock when no native protocol renderer is wired', () => {
-    expect(resolveImageViewerMode('halfblock')).toBe('halfblock')
-    expect(resolveImageViewerMode('sixel')).toBe('halfblock')
-  })
-})
 
 describe('resolveNativeImageProtocol', () => {
   it('returns a native protocol only for terminals we can actually encode for', () => {
@@ -29,36 +14,6 @@ describe('resolveNativeImageProtocol', () => {
     expect(resolveNativeImageProtocol('kitty')).toBe('kitty')
     expect(resolveNativeImageProtocol('halfblock')).toBeNull()
     expect(resolveNativeImageProtocol('sixel')).toBeNull()
-  })
-})
-
-describe('fitNativeImageBox', () => {
-  it('fits a wide image inside the centered viewer bounds', () => {
-    const box = fitNativeImageBox({
-      columns: 100,
-      rows: 30,
-      imageWidth: 1600,
-      imageHeight: 900,
-    })
-
-    expect(box.widthCells).toBe(78)
-    expect(box.heightCells).toBe(22)
-    expect(box.col).toBe(12)
-    expect(box.row).toBe(4)
-  })
-
-  it('fits a tall image without exceeding the available terminal body', () => {
-    const box = fitNativeImageBox({
-      columns: 100,
-      rows: 30,
-      imageWidth: 900,
-      imageHeight: 1600,
-    })
-
-    expect(box.widthCells).toBe(25)
-    expect(box.heightCells).toBe(22)
-    expect(box.col).toBe(38)
-    expect(box.row).toBe(4)
   })
 })
 
@@ -92,53 +47,6 @@ describe('fitImageCellsIntoBox', () => {
   })
 })
 
-describe('measureNativeImageCellOrigin', () => {
-  it('walks parent layout offsets and subtracts scroll containers', () => {
-    const leaf = {
-      yogaNode: {
-        getComputedTop: () => 4,
-        getComputedLeft: () => 6,
-      },
-      parentNode: {
-        yogaNode: {
-          getComputedTop: () => 10,
-          getComputedLeft: () => 8,
-        },
-        scrollTop: 3,
-        parentNode: {
-          yogaNode: {
-            getComputedTop: () => 2,
-            getComputedLeft: () => 1,
-          },
-          parentNode: undefined,
-        },
-      },
-    }
-
-    expect(measureNativeImageCellOrigin(leaf as never)).toEqual({ row: 14, col: 16 })
-  })
-
-  it('uses rendered scroll offset for origin measurement during virtual scroll clamp', () => {
-    const leaf = {
-      yogaNode: {
-        getComputedTop: () => 4,
-        getComputedLeft: () => 6,
-      },
-      parentNode: {
-        yogaNode: {
-          getComputedTop: () => 10,
-          getComputedLeft: () => 8,
-        },
-        scrollTop: 50,
-        renderedScrollTop: 3,
-        parentNode: undefined,
-      },
-    }
-
-    expect(measureNativeImageCellOrigin(leaf as never)).toEqual({ row: 12, col: 15 })
-  })
-})
-
 describe('measureNativeImagePlacement', () => {
   it('marks boxes below the viewport as not visible so they are not painted', () => {
     const leaf = {
@@ -146,6 +54,7 @@ describe('measureNativeImagePlacement', () => {
         getComputedTop: () => 30,
         getComputedLeft: () => 6,
         getComputedHeight: () => 8,
+        getComputedWidth: () => 16,
       },
       parentNode: {
         yogaNode: {
@@ -170,6 +79,7 @@ describe('measureNativeImagePlacement', () => {
         getComputedTop: () => 20,
         getComputedLeft: () => 4,
         getComputedHeight: () => 8,
+        getComputedWidth: () => 16,
       },
       parentNode: {
         yogaNode: {
@@ -195,6 +105,7 @@ describe('measureNativeImagePlacement', () => {
         getComputedTop: () => 20,
         getComputedLeft: () => 4,
         getComputedHeight: () => 8,
+        getComputedWidth: () => 16,
       },
       parentNode: {
         yogaNode: {
@@ -221,6 +132,7 @@ describe('measureNativeImagePlacement', () => {
         getComputedTop: () => 2,
         getComputedLeft: () => 4,
         getComputedHeight: () => 8,
+        getComputedWidth: () => 16,
       },
       parentNode: {
         yogaNode: {
@@ -246,6 +158,7 @@ describe('measureNativeImagePlacement', () => {
         getComputedTop: () => 20,
         getComputedLeft: () => 4,
         getComputedHeight: () => 8,
+        getComputedWidth: () => 16,
       },
       parentNode: {
         yogaNode: {
@@ -289,99 +202,40 @@ describe('buildNativeImageClearSequence', () => {
   })
 })
 
-describe('shouldReuseNativeImagePaint', () => {
-  it('reuses an existing paint when protocol, key, size, and position match', () => {
-    expect(
-      shouldReuseNativeImagePaint(
-        {
-          protocol: 'kitty',
-          paintKey: 'img:a',
-          row: 5,
-          col: 3,
-          widthCells: 16,
-          heightCells: 8,
-        },
-        {
-          protocol: 'kitty',
-          paintKey: 'img:a',
-          row: 5,
-          col: 3,
-          widthCells: 16,
-          heightCells: 8,
-        },
-      ),
-    ).toBe(true)
-  })
-
-  it('forces a redraw when any of the placement identity changes', () => {
-    expect(
-      shouldReuseNativeImagePaint(
-        {
-          protocol: 'kitty',
-          paintKey: 'img:a',
-          row: 5,
-          col: 3,
-          widthCells: 16,
-          heightCells: 8,
-        },
-        {
-          protocol: 'kitty',
-          paintKey: 'img:b',
-          row: 5,
-          col: 3,
-          widthCells: 16,
-          heightCells: 8,
-        },
-      ),
-    ).toBe(false)
-    expect(
-      shouldReuseNativeImagePaint(
-        {
-          protocol: 'kitty',
-          paintKey: 'img:a',
-          row: 5,
-          col: 3,
-          widthCells: 16,
-          heightCells: 8,
-        },
-        {
-          protocol: 'kitty',
-          paintKey: 'img:a',
-          row: 6,
-          col: 3,
-          widthCells: 16,
-          heightCells: 8,
-        },
-      ),
-    ).toBe(false)
-  })
+it('clips images to the scroll area and terminal width', () => {
+  const image = {
+    yogaNode: {
+      getComputedTop: () => 8,
+      getComputedLeft: () => 2,
+      getComputedWidth: () => 16,
+      getComputedHeight: () => 8,
+    },
+    parentNode: {
+      style: { overflowY: 'scroll' },
+      yogaNode: {
+        getComputedTop: () => 4,
+        getComputedLeft: () => 0,
+        getComputedHeight: () => 14,
+      },
+      renderedScrollTop: 1,
+    },
+  }
+  expect(measureNativeImagePlacement(image as never, 24, 80).visible).toBe(false)
+  image.parentNode.renderedScrollTop = 2
+  expect(measureNativeImagePlacement(image as never, 24, 80).visible).toBe(true)
+  expect(measureNativeImagePlacement(image as never, 24, 17).visible).toBe(false)
+  image.parentNode.renderedScrollTop = 9
+  expect(measureNativeImagePlacement(image as never, 24, 80).visible).toBe(false)
 })
 
-describe('runAfterInkRenderForElement', () => {
-  it('registers native image draws to run after Ink writes the text frame', () => {
-    let calls = 0
-    const root: {
-      nodeName: string
-      onRender: () => void
-      afterRenderCallbacks?: Set<() => void>
-    } = {
-      nodeName: 'ink-root',
-      onRender: () => {
-        calls += 1
-      },
-    }
-    const leaf = {
-      nodeName: 'ink-box',
-      parentNode: root,
-    }
-
-    runAfterInkRenderForElement(leaf as never, () => {
-      calls += 10
-    })
-
-    expect(calls).toBe(1)
-    expect(root.afterRenderCallbacks?.size).toBe(1)
-    for (const callback of root.afterRenderCallbacks ?? []) callback()
-    expect(calls).toBe(11)
-  })
+it('bounds the native thumbnail payload without shrinking the viewer source', async () => {
+  const bytes = await sharp({
+    create: { width: 1600, height: 1200, channels: 3, background: 'blue' },
+  }).png().toBuffer()
+  for (const thumbnail of [true, false]) {
+    const result = await buildNativeImageSequence('iterm2', bytes, { widthCells: 16, heightCells: 6, thumbnail })
+    const data = Buffer.from(result.slice(result.indexOf(':') + 1, -1), 'base64')
+    const { width, height } = await sharp(data).metadata()
+    expect([width, height]).toEqual(thumbnail ? [256, 192] : [1600, 1200])
+  }
 })

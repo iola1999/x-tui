@@ -161,8 +161,7 @@ export class LogUpdate {
     // outer terminal renders the intermediate state — region scrolled,
     // edge rows not yet painted — a visible vertical jump on every frame
     // where scrollTop moves. Falling through to the diff loop writes all
-    // shifted rows: more bytes, no intermediate state. next.screen from
-    // render-node-to-output's blit+shift is correct either way.
+    // shifted rows: more bytes, no intermediate state.
     let scrollPatch: Diff = []
     if (altScreen && next.scrollHint && decstbmSafe) {
       const { top, bottom, delta } = next.scrollHint

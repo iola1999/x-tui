@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react'
+import type React from 'react'
+import { useEffect, useRef } from 'react'
 import { useSelection } from '@anthropic/ink'
 import { showToast } from '../state/store.js'
 

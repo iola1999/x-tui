@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import type React from 'react'
+import { useCallback, useRef, useState } from 'react'
 import {
   Box,
   Text,
@@ -7,14 +8,20 @@ import {
   useRegisterKeybindingContext,
 } from '@anthropic/ink'
 import { postTweet, quoteTweet, replyTweet } from '../services/twitterCli.js'
-import { pop, push, showToast, type ComposeMode } from '../state/store.js'
+import { currentScreen, pop, showToast, type ComposeMode } from '../state/store.js'
 import { invalidateList } from '../state/listCache.js'
-import { TW_BLUE, TW_DIM, TW_SUBTLE } from '../theme/twitterTheme.js'
+import { useTwitterTheme } from '../theme/twitterTheme.js'
 import { Author } from '../components/Author.js'
 import { TweetText } from '../components/TweetText.js'
 
 const MAX_CHARS = 280
 const MAX_IMAGES = 4
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+function removeLastCharacter(value: string): string {
+  const last = graphemes.segment(value).containing(value.length - 1)
+  return last ? value.slice(0, last.index) : value
+}
 
 /**
  * Multiline tweet composer. Used for new tweets, replies, and quote tweets.
@@ -27,6 +34,7 @@ const MAX_IMAGES = 4
  *   - Esc cancels
  */
 export function ComposeScreen({ mode }: { mode: ComposeMode }): React.ReactNode {
+  const colors = useTwitterTheme()
   useRegisterKeybindingContext('Compose', true)
   const [text, setText] = useState('')
   const [images, setImages] = useState<string[]>([])
@@ -44,7 +52,8 @@ export function ComposeScreen({ mode }: { mode: ComposeMode }): React.ReactNode 
         : 'Compose tweet'
 
   const submit = useCallback(async () => {
-    if (submittingRef.current) return
+    if (submittingRef.current || imgPromptOpen) return
+    const screen = currentScreen()
     if (!text.trim() && images.length === 0) {
       showToast('error', 'Empty tweet.')
       return
@@ -67,29 +76,31 @@ export function ComposeScreen({ mode }: { mode: ComposeMode }): React.ReactNode 
       invalidateList('feed')
       if (mode.kind === 'reply') invalidateList(`replies:${mode.inReplyTo.id}`)
       showToast('success', 'Posted.')
-      pop()
+      if (currentScreen() === screen) pop()
     } catch (e) {
       setError((e as Error).message)
       showToast('error', `Post failed: ${(e as Error).message}`)
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [mode, text, images])
+  }, [mode, text, images, imgPromptOpen])
 
   const addImage = useCallback(() => {
+    if (submittingRef.current || imgPromptOpen) return
     if (images.length >= MAX_IMAGES) {
       showToast('error', `Max ${MAX_IMAGES} images per tweet.`)
       return
     }
     setImgPromptOpen(true)
     setImgPrompt('')
-  }, [images.length])
+  }, [images.length, imgPromptOpen])
 
   useKeybinding('compose:submit', () => void submit(), { context: 'Compose' })
   useKeybinding('compose:addImage', addImage, { context: 'Compose' })
   useKeybinding(
     'compose:cancel',
     () => {
+      if (submittingRef.current) return
       if (imgPromptOpen) {
         setImgPromptOpen(false)
       } else {
@@ -112,12 +123,12 @@ export function ComposeScreen({ mode }: { mode: ComposeMode }): React.ReactNode 
         return
       }
       if (key.return && !key.ctrl) {
-        setText(t => t + '\n')
+        setText(t => `${t}\n`)
         event.stopImmediatePropagation()
         return
       }
       if (key.backspace || key.delete) {
-        setText(t => t.slice(0, -1))
+        setText(removeLastCharacter)
         event.stopImmediatePropagation()
         return
       }
@@ -146,7 +157,7 @@ export function ComposeScreen({ mode }: { mode: ComposeMode }): React.ReactNode 
         return
       }
       if (key.backspace || key.delete) {
-        setImgPrompt(p => p.slice(0, -1))
+        setImgPrompt(removeLastCharacter)
         event.stopImmediatePropagation()
         return
       }
@@ -164,10 +175,10 @@ export function ComposeScreen({ mode }: { mode: ComposeMode }): React.ReactNode 
   return (
     <Box flexDirection="column" flexGrow={1} padding={1}>
       <Box flexShrink={0} flexDirection="row" justifyContent="space-between">
-        <Text color={TW_BLUE} bold>
+        <Text color={colors.blue} bold>
           {title}
         </Text>
-        <Text color={TW_DIM}>Ctrl+Enter send · Ctrl+I image · Esc cancel</Text>
+        <Text color={colors.dim}>Ctrl+Enter send · Ctrl+I image · Esc cancel</Text>
       </Box>
 
       {mode.kind === 'reply' && (
@@ -176,11 +187,11 @@ export function ComposeScreen({ mode }: { mode: ComposeMode }): React.ReactNode 
           flexDirection="column"
           marginTop={1}
           borderStyle="single"
-          borderColor={TW_SUBTLE}
+          borderColor={colors.divider}
           paddingX={1}
         >
           <Author author={{ name: '', screenName: mode.inReplyTo.author, id: '' }} />
-          <Text color={TW_DIM}>{mode.inReplyTo.text.slice(0, 200)}</Text>
+          <Text color={colors.dim}>{mode.inReplyTo.text.slice(0, 200)}</Text>
         </Box>
       )}
       {mode.kind === 'quote' && (
@@ -189,11 +200,11 @@ export function ComposeScreen({ mode }: { mode: ComposeMode }): React.ReactNode 
           flexDirection="column"
           marginTop={1}
           borderStyle="single"
-          borderColor={TW_SUBTLE}
+          borderColor={colors.divider}
           paddingX={1}
         >
           <Author author={{ name: '', screenName: mode.quoted.author, id: '' }} />
-          <Text color={TW_DIM}>{mode.quoted.text.slice(0, 200)}</Text>
+          <Text color={colors.dim}>{mode.quoted.text.slice(0, 200)}</Text>
         </Box>
       )}
 
@@ -202,7 +213,7 @@ export function ComposeScreen({ mode }: { mode: ComposeMode }): React.ReactNode 
         flexDirection="column"
         marginTop={1}
         borderStyle="single"
-        borderColor={over ? 'error' : TW_SUBTLE}
+        borderColor={over ? 'error' : colors.divider}
         paddingX={1}
       >
         <TweetText text={text || '(start typing…)'} />
@@ -210,31 +221,31 @@ export function ComposeScreen({ mode }: { mode: ComposeMode }): React.ReactNode 
       </Box>
 
       <Box flexShrink={0} marginTop={1} flexDirection="row" gap={2}>
-        <Text color={over ? 'error' : remaining < 20 ? 'warning' : TW_DIM}>
+        <Text color={over ? 'error' : remaining < 20 ? 'warning' : colors.dim}>
           {text.length} / {MAX_CHARS}
         </Text>
-        <Text color={TW_DIM}>
+        <Text color={colors.dim}>
           {images.length}/{MAX_IMAGES} images
         </Text>
         {images.length > 0 && (
-          <Text color={TW_BLUE}>
+          <Text color={colors.blue}>
             {images.map((_p, i) => `[${i + 1}]`).join(' ')}
           </Text>
         )}
       </Box>
 
       {imgPromptOpen && (
-        <Box marginTop={1} flexDirection="row" borderStyle="single" borderColor={TW_BLUE} paddingX={1}>
-          <Text color={TW_BLUE}>Image path: </Text>
+        <Box marginTop={1} flexDirection="row" borderStyle="single" borderColor={colors.blue} paddingX={1}>
+          <Text color={colors.blue}>Image path: </Text>
           <Text>{imgPrompt}</Text>
-          <Text color={TW_BLUE}>▍</Text>
-          <Text color={TW_DIM}> (Enter to add · Esc to cancel)</Text>
+          <Text color={colors.blue}>▍</Text>
+          <Text color={colors.dim}> (Enter to add · Esc to cancel)</Text>
         </Box>
       )}
       {images.length > 0 && (
         <Box marginTop={1} flexDirection="column">
           {images.map((p, i) => (
-            <Text key={p + i} color={TW_DIM}>
+            <Text key={p + i} color={colors.dim}>
               • {p}
             </Text>
           ))}
@@ -247,12 +258,9 @@ export function ComposeScreen({ mode }: { mode: ComposeMode }): React.ReactNode 
       )}
       {submitting && (
         <Box marginTop={1}>
-          <Text color={TW_BLUE}>Posting…</Text>
+          <Text color={colors.blue}>Posting…</Text>
         </Box>
       )}
     </Box>
   )
 }
-
-// Keep `push` imported for downstream refactors (currently unused).
-void push

@@ -1,38 +1,35 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
-import type { Tweet } from '../types/tweet.js'
+import { TwitterCliError } from '../services/twitterCli.js'
+import type { Tweet, UserResponse } from '../types/tweet.js'
+import { setBootError } from './store.js'
 
-/**
- * Stale-while-revalidate cache for any tweet list (feed, bookmarks, search,
- * user-posts). Entries stay mounted in module scope so tab switches and
- * drill-in/back round-trips don't throw away loaded data.
- *
- * Usage:
- *
- *   const { entry, loading, error, refresh } = useListData('feed', () => feed({ max: 30 }))
- *
- * `entry` is the cached result; updates arrive via useSyncExternalStore.
- * `refresh()` hard-refetches even if the cache is fresh.
- *
- * Focus index and scroll position are ALSO persisted on the entry so
- * navigating back to a list restores where the user was looking.
- */
-
-export type ListEntry = {
+type Page = {
   tweets: Tweet[]
   nextCursor?: string
-  fetchedAt: number
-  focusedIndex: number
-  error: string | null
+  user?: UserResponse['data']['user']
 }
 
-type Fetcher = () => Promise<{ tweets: Tweet[]; nextCursor?: string }>
+type ListPosition = {
+  reading?: number
+  summary?: number
+  preview?: number
+  // A wheel-scrolled index may be far away from the selected tweet.
+  browseTop?: number
+}
+
+export type ListEntry = Page & {
+  fetchedAt: number
+  focusedIndex: number
+  position?: ListPosition
+  error: string | null
+  pending?: { cursor?: string }
+}
+
+type Fetcher = (cursor?: string) => Promise<Page>
+type HeadFetcher = () => Promise<Tweet>
 
 const cache = new Map<string, ListEntry>()
 const listeners = new Map<string, Set<() => void>>()
-/** In-flight requests, keyed by cache key, to de-dupe parallel mounts. */
-const inflight = new Map<string, Promise<void>>()
-const lastKey = Symbol('lastKey')
-
 const DEFAULT_TTL_MS = 60_000
 
 function notify(key: string): void {
@@ -40,22 +37,27 @@ function notify(key: string): void {
   if (set) for (const l of set) l()
 }
 
+function publish(key: string, entry: ListEntry): void {
+  cache.set(key, entry)
+  notify(key)
+}
+
 export function getListEntry(key: string): ListEntry | null {
   return cache.get(key) ?? null
 }
 
 export function setFocusedIndex(key: string, idx: number): void {
-  const e = cache.get(key)
-  if (!e) return
-  if (e.focusedIndex === idx) return
-  // IMPORTANT: create a new entry object rather than mutating. Screens consume
-  // the entry via `useSyncExternalStore`, which compares snapshots by
-  // reference (Object.is). Mutating in place would leave the snapshot stable
-  // and the parent screen would never re-render — breaking j/k/wheel, since
-  // TweetList then receives a stale `focusedIndex` prop and clobbers its own
-  // internalFocus on every render.
-  cache.set(key, { ...e, focusedIndex: idx })
-  notify(key)
+  const entry = cache.get(key)
+  if (entry && entry.focusedIndex !== idx) publish(key, { ...entry, focusedIndex: idx, position: undefined })
+}
+
+// Scroll offsets are only read when remounting. The ScrollBox owns live updates.
+export function savePosition(key: string, pane: keyof ListPosition, offset: number): void {
+  const entry = cache.get(key)
+  if (!entry) return
+  entry.position ??= {}
+  if (pane === 'summary') delete entry.position.browseTop
+  entry.position[pane] = offset
 }
 
 export function invalidateList(key: string): void {
@@ -63,152 +65,138 @@ export function invalidateList(key: string): void {
   notify(key)
 }
 
-/** Mutate a single tweet in a cached list (if present). Used by optimistic
- *  action handlers so the feed reflects the change without a refetch. */
-export function mutateTweetInList(
-  key: string,
-  tweetId: string,
-  updater: (t: Tweet) => Tweet,
-): void {
-  const e = cache.get(key)
-  if (!e) return
-  const idx = e.tweets.findIndex(t => t.id === tweetId)
-  if (idx < 0) return
-  const updated = updater(e.tweets[idx]!)
-  const next = [...e.tweets]
-  next[idx] = updated
-  cache.set(key, { ...e, tweets: next })
-  notify(key)
+export function mutateTweetInList(key: string, tweetId: string, updater: (t: Tweet) => Tweet): void {
+  const entry = cache.get(key)
+  if (!entry) return
+  const index = entry.tweets.findIndex(t => t.id === tweetId)
+  if (index < 0) return
+  const tweets = [...entry.tweets]
+  tweets[index] = updater(tweets[index]!)
+  publish(key, { ...entry, tweets })
 }
 
-/** Mutate a tweet across EVERY list in cache — handy when the same tweet
- *  appears in feed + bookmarks + search results. */
 export function mutateTweetEverywhere(tweetId: string, updater: (t: Tweet) => Tweet): void {
-  for (const [k, e] of cache.entries()) {
-    const idx = e.tweets.findIndex(t => t.id === tweetId)
-    if (idx < 0) continue
-    const next = [...e.tweets]
-    next[idx] = updater(e.tweets[idx]!)
-    cache.set(k, { ...e, tweets: next })
-    notify(k)
-  }
+  for (const key of cache.keys()) mutateTweetInList(key, tweetId, updater)
 }
 
 export function clearAllListCache(): void {
   cache.clear()
-  for (const [k] of listeners) notify(k)
+  for (const key of listeners.keys()) notify(key)
 }
 
-/** Test-only: inject an entry without going through the async hook path. */
 export function __seedForTest(key: string, tweets: Tweet[]): void {
-  cache.set(key, {
-    tweets,
-    fetchedAt: Date.now(),
-    focusedIndex: 0,
-    error: null,
-  })
-  notify(key)
+  publish(key, { tweets, fetchedAt: Date.now(), focusedIndex: 0, error: null })
 }
 
-/**
- * React hook. On mount:
- *   - If cache has a fresh entry (within `ttl`), don't fetch — just subscribe.
- *   - If cache has a stale entry, return it immediately AND kick a background
- *     refresh (stale-while-revalidate).
- *   - If no entry, fetch.
- *
- * `refresh()` forces a refetch regardless of freshness.
- */
-export function useListData(
+/** The request object stays on the entry across focus changes. Invalidating the
+ * list or starting a refresh during pagination detaches the previous request. */
+export async function loadList(
   key: string,
   fetcher: Fetcher,
-  opts: { ttl?: number } = {},
-): {
-  entry: ListEntry | null
-  loading: boolean
-  error: string | null
-  refresh: () => void
-} {
-  const ttl = opts.ttl ?? DEFAULT_TTL_MS
+  { append, fetchHead }: { append?: boolean; fetchHead?: HeadFetcher } = {},
+): Promise<void> {
+  const initial = cache.get(key)
+  const cursor = append ? initial?.nextCursor : undefined
+  if (append && !cursor) return
+  if (initial?.pending && (append || !initial.pending.cursor)) return
+  const pending = { cursor }
+  publish(key, {
+    tweets: [],
+    fetchedAt: 0,
+    focusedIndex: 0,
+    ...initial,
+    error: null,
+    pending,
+  })
+  try {
+    if (fetchHead && !initial?.tweets.length) {
+      // The full thread can still load if the standalone tweet lookup fails.
+      const head = await fetchHead().catch(error => {
+        if (error instanceof TwitterCliError && error.kind !== 'other') throw error
+        return null
+      })
+      const current = cache.get(key)
+      if (current?.pending !== pending) return
+      if (head) publish(key, { ...current, tweets: [head] })
+    }
+    const result = await fetcher(cursor)
+    const current = cache.get(key)
+    if (current?.pending !== pending) return
+    const tweets = cursor ? [...current.tweets] : []
+    const ids = new Set(tweets.map(t => t.id))
+    for (const tweet of result.tweets) {
+      if (ids.has(tweet.id)) continue
+      ids.add(tweet.id)
+      tweets.push(tweet)
+    }
+    const focusedId = current.tweets[current.focusedIndex]?.id
+    const restored = focusedId ? tweets.findIndex(t => t.id === focusedId) : -1
+    const focusedIndex = restored >= 0 ? restored : Math.max(0, Math.min(current.focusedIndex, tweets.length - 1))
+    publish(key, {
+      tweets,
+      user: result.user,
+      nextCursor: result.nextCursor === cursor ? undefined : result.nextCursor,
+      fetchedAt: cursor ? current.fetchedAt : Date.now(),
+      focusedIndex,
+      position: restored >= 0 ? current.position : undefined,
+      error: null,
+    })
+  } catch (error) {
+    const current = cache.get(key)
+    if (current?.pending !== pending) return
+    if (listeners.has(key) && error instanceof TwitterCliError && error.kind !== 'other') {
+      setBootError({ kind: error.kind, message: error.message })
+    }
+    publish(key, {
+      ...current,
+      pending: undefined,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+}
 
+export function useListEntry(key: string | null) {
   const subscribe = useCallback(
     (listener: () => void) => {
-      let set = listeners.get(key)
-      if (!set) {
-        set = new Set()
-        listeners.set(key, set)
-      }
+      if (!key) return () => {}
+      const set = listeners.get(key) ?? new Set<() => void>()
+      listeners.set(key, set)
       set.add(listener)
       return () => {
-        set?.delete(listener)
+        set.delete(listener)
+        if (!set.size) listeners.delete(key)
       }
     },
     [key],
   )
-
-  const entry = useSyncExternalStore(
-    subscribe,
-    () => cache.get(key) ?? null,
-    () => cache.get(key) ?? null,
-  )
-
-  const fetchNow = useCallback(async () => {
-    if (inflight.has(key)) return inflight.get(key)
-    const p = (async () => {
-      try {
-        const res = await fetcher()
-        const prev = cache.get(key)
-        cache.set(key, {
-          tweets: res.tweets,
-          nextCursor: res.nextCursor,
-          fetchedAt: Date.now(),
-          focusedIndex: prev?.focusedIndex ?? 0,
-          error: null,
-        })
-      } catch (e) {
-        const prev = cache.get(key)
-        cache.set(key, {
-          tweets: prev?.tweets ?? [],
-          nextCursor: prev?.nextCursor,
-          fetchedAt: prev?.fetchedAt ?? 0,
-          focusedIndex: prev?.focusedIndex ?? 0,
-          error: (e as Error).message,
-        })
-      } finally {
-        inflight.delete(key)
-        notify(key)
-      }
-    })()
-    inflight.set(key, p)
-    return p
-  }, [key, fetcher])
-
-  useEffect(() => {
-    const existing = cache.get(key)
-    const fresh = existing && Date.now() - existing.fetchedAt < ttl && !existing.error
-    if (!existing) {
-      void fetchNow()
-    } else if (!fresh) {
-      // Stale — revalidate in background.
-      void fetchNow()
-    }
-    // The (lastKey) anchor is intentional — we DO want to refetch when `key`
-    // changes (different search query / profile handle), but not when the
-    // fetcher identity changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
-
-  const refresh = useCallback(() => {
-    void fetchNow()
-  }, [fetchNow])
-
-  return {
-    entry: entry ?? null,
-    loading: !entry || inflight.has(key),
-    error: entry?.error ?? null,
-    refresh,
-  }
+  return useSyncExternalStore(subscribe, () => (key ? getListEntry(key) : null))
 }
 
-// Silence TS unused warning for the symbol we might expose later.
-void lastKey
+export function useListData(
+  key: string | null,
+  fetcher: Fetcher,
+  { ttl = DEFAULT_TTL_MS, fetchHead }: { ttl?: number; fetchHead?: HeadFetcher } = {},
+) {
+  const entry = useListEntry(key)
+  const refresh = useCallback(() => {
+    if (key) void loadList(key, fetcher, { fetchHead })
+  }, [key, fetcher, fetchHead])
+  const loadMore = useCallback(() => {
+    if (key) void loadList(key, fetcher, { append: true })
+  }, [key, fetcher])
+  const missing = !entry
+  useEffect(() => {
+    if (!key) return
+    const current = cache.get(key)
+    if (missing || !current || current.error || Date.now() - current.fetchedAt >= ttl) refresh()
+  }, [key, missing, refresh, ttl])
+
+  return {
+    entry,
+    loading: !!key && (!entry || !!entry.pending),
+    loadingMore: !!entry?.pending?.cursor,
+    error: entry?.error ?? null,
+    refresh,
+    loadMore,
+  }
+}

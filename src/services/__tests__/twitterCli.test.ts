@@ -52,6 +52,10 @@ describe('pickTweetDetail', () => {
     expect(() => pickTweetDetail([], 'missing')).toThrow(/missing/)
   })
 
+  it('rejects replies without the requested tweet', () => {
+    expect(() => pickTweetDetail([t('reply')], 'parent')).toThrow(/parent/)
+  })
+
   it('null throws a helpful error (does not silently produce undefined tweet)', () => {
     expect(() => pickTweetDetail(null, 'missing')).toThrow(/missing/)
   })
@@ -89,6 +93,8 @@ describe('TwitterCliError.kind', () => {
       'HTTP 401 Unauthorized',
       'no session — run `twitter auth login`',
       'Not Authenticated',
+      'No Twitter cookies found.',
+      'Cookie expired or invalid (HTTP 403).',
     ]) {
       expect(make({ stderr: s }).kind).toBe('notLoggedIn')
     }
@@ -96,6 +102,7 @@ describe('TwitterCliError.kind', () => {
 
   it('falls through to "other" for random failures', () => {
     expect(make({ stderr: 'rate limit exceeded' }).kind).toBe('other')
+    expect(make({ stderr: 'Tweet 40123456789 not found' }).kind).toBe('other')
     expect(make({ stderr: '' }).kind).toBe('other')
   })
 
@@ -127,6 +134,11 @@ describe('resolveTwitterCmd', () => {
       'file:///Users/fan/project/nodejs/x-tui/src/services/twitterCli.ts',
     )
     expect(resolved).toBe('/Users/fan/project/nodejs/x-tui/vendor/twitter-cli/.venv/bin/twitter')
+  })
+
+  it('resolves from the project root for the bundled CLI', () => {
+    const resolved = resolveTwitterCmd({}, () => true, 'file:///tmp/x-tui/dist/cli.js')
+    expect(resolved).toBe('/tmp/x-tui/vendor/twitter-cli/.venv/bin/twitter')
   })
 
   it('falls back to PATH twitter when no override or vendored copy exists', () => {

@@ -1,62 +1,46 @@
-import { createHash } from 'node:crypto'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join, extname } from 'node:path'
+import { extname, join } from 'node:path'
 import { fetch } from 'undici'
 
 const CACHE_DIR = process.env.X_TUI_CACHE_DIR ?? join(homedir(), '.cache', 'x-tui', 'media')
+const inflight = new Map<string, Promise<Buffer>>()
 
-async function ensureDir(): Promise<void> {
-  await mkdir(CACHE_DIR, { recursive: true })
+async function loadMedia(url: string): Promise<Buffer> {
+  const ext = extname(new URL(url).pathname) || '.bin'
+  const key = createHash('sha1').update(url).digest('hex').slice(0, 16)
+  const dest = join(CACHE_DIR, key + ext)
+  const cached = await readFile(dest).catch(() => null)
+  if (cached?.length) return cached
+
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'x-tui/0.1' },
+    signal: AbortSignal.timeout(30_000),
+  })
+  if (!res.ok) {
+    await res.body?.cancel()
+    throw new Error(`Image request failed (HTTP ${res.status})`)
+  }
+  const bytes = Buffer.from(await res.arrayBuffer())
+  if (!bytes.length) throw new Error('Empty image')
+
+  // A second process must never see a partial download. Cache failures still allow display.
+  const temp = `${dest}.${randomUUID()}`
+  try {
+    await mkdir(CACHE_DIR, { recursive: true })
+    await writeFile(temp, bytes)
+    await rename(temp, dest)
+  } catch {
+    await unlink(temp).catch(() => {})
+  }
+  return bytes
 }
 
-function keyFor(url: string): string {
-  const ext = extname(new URL(url).pathname).split('?')[0] || ''
-  const h = createHash('sha1').update(url).digest('hex').slice(0, 16)
-  return join(CACHE_DIR, `${h}${ext || '.bin'}`)
-}
-
-/**
- * Fetch media (image) from URL, caching to `~/.cache/x-tui/media/<sha1>.<ext>`.
- * Returns the local file path on success. Concurrent requests for the same URL
- * are coalesced through an in-flight map so we don't download twice.
- */
-const inflight = new Map<string, Promise<string>>()
-
-export async function getMediaPath(url: string): Promise<string> {
+export function getMediaBuffer(url: string): Promise<Buffer> {
   const existing = inflight.get(url)
   if (existing) return existing
-  const p = (async () => {
-    await ensureDir()
-    const dest = keyFor(url)
-    try {
-      const st = await stat(dest)
-      if (st.isFile() && st.size > 0) return dest
-    } catch {
-      // miss
-    }
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: { 'User-Agent': 'x-tui/0.1' },
-      redirect: 'follow',
-    })
-    if (!res.ok) {
-      throw new Error(`fetch ${url} → ${res.status}`)
-    }
-    const ab = await res.arrayBuffer()
-    await writeFile(dest, Buffer.from(ab))
-    return dest
-  })()
-  inflight.set(url, p)
-  try {
-    return await p
-  } finally {
-    inflight.delete(url)
-  }
-}
-
-/** Read a cached/downloaded media file into a Buffer. */
-export async function getMediaBuffer(url: string): Promise<Buffer> {
-  const path = await getMediaPath(url)
-  return readFile(path)
+  const pending = loadMedia(url).finally(() => inflight.delete(url))
+  inflight.set(url, pending)
+  return pending
 }

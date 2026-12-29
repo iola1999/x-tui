@@ -1,32 +1,36 @@
-import React from 'react'
+import type React from 'react'
 import { Box, Text } from '@anthropic/ink'
 import type { Author as AuthorType } from '../types/tweet.js'
-import { TW_BLUE, TW_DIM } from '../theme/twitterTheme.js'
+import { useTwitterTheme } from '../theme/twitterTheme.js'
 
-/**
- * Single-line author rendering: display name · @handle · verified badge.
- * Click on the box opens that user's profile (onProfile supplied by parent).
- */
 export function Author({
   author,
   onProfile,
+  isFocused,
+  time,
 }: {
   author: AuthorType
   onProfile?: (screenName: string) => void
+  isFocused?: boolean
+  time?: string
 }): React.ReactNode {
-  const openProfile = onProfile ? () => onProfile(author.screenName) : undefined
+  const colors = useTwitterTheme()
   return (
-    <Box flexDirection="row" flexShrink={0}>
-      <Box onClick={openProfile}>
-        <Text bold>{author.name}</Text>
+    <Box flexDirection="row" flexShrink={1}>
+      <Box
+        flexShrink={1}
+        onClick={onProfile ? event => {
+          event.stopImmediatePropagation()
+          onProfile(author.screenName)
+        } : undefined}
+      >
+        <Text wrap="truncate-end">
+          <Text bold color={isFocused ? colors.blue : undefined}>{author.name}</Text>
+          {author.verified && <Text color={colors.blue}>{' ✓'}</Text>}
+          <Text color={colors.dim}>{author.name ? ' ' : ''}@{author.screenName}</Text>
+        </Text>
       </Box>
-      {author.verified && (
-        <Text color={TW_BLUE}>{' ✓'}</Text>
-      )}
-      <Text color={TW_DIM}>
-        {' '}
-        <Text>@{author.screenName}</Text>
-      </Text>
+      {time && <Box flexShrink={0}><Text color={colors.dim}> · {time}</Text></Box>}
     </Box>
   )
 }

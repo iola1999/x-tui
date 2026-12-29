@@ -223,6 +223,7 @@ function ChordInterceptor({
 }): null {
   const handleInput = useCallback(
     (input: string, key: Key, event: InputEvent) => {
+      if (event.keypress.isPasted) return
       // Wheel events can never start chord sequences — scroll:lineUp/Down are
       // single-key bindings handled by per-component useKeybindings hooks, not
       // here. Skip the registry scan. Mid-chord wheel still falls through so

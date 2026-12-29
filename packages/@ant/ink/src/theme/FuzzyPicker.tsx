@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { useSearchInput } from '../hooks/useSearchInput.js'
 import { useTerminalSize } from '../hooks/useTerminalSize.js'
 import type { KeyboardEvent } from '../core/events/keyboard-event.js'
@@ -156,10 +156,10 @@ export function FuzzyPicker<T>({
     }
   }
 
+  const notifyQuery = useEffectEvent(onQueryChange)
   useEffect(() => {
-    onQueryChange(query)
+    notifyQuery(query)
     setFocusedIndex(0)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query])
 
   useEffect(() => {
@@ -167,9 +167,9 @@ export function FuzzyPicker<T>({
   }, [items.length])
 
   const focused = items[focusedIndex]
+  const notifyFocus = useEffectEvent((item: T | undefined) => onFocus?.(item))
   useEffect(() => {
-    onFocus?.(focused)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    notifyFocus(focused)
   }, [focused])
 
   const windowStart = clamp(

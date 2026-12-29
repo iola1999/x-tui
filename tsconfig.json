@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
+    "types": ["bun", "node"],
     "paths": {
       "src/*": ["./src/*"],
       "@anthropic/ink": ["./packages/@ant/ink/src/index.ts"]

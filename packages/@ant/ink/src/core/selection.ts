@@ -320,7 +320,7 @@ export function findPlainTextUrlAt(
   const schemeRe = /(?:https?|file):\/\//g
   let urlStart = -1
   let urlEnd = token.length
-  for (let m; (m = schemeRe.exec(token)); ) {
+  for (const m of token.matchAll(schemeRe)) {
     if (m.index > clickIdx) {
       urlEnd = m.index
       break

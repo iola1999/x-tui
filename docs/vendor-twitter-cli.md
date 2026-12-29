@@ -10,22 +10,29 @@ This is the primary development workflow:
 
 ## Local setup
 
+The repository CLI includes `twitter daemon` and `twitter tweet --pages`. Sign in to x.com in a supported browser, then run these commands from the repository root in a POSIX shell.
+
 ```bash
-cd vendor/twitter-cli
-uv sync
-./.venv/bin/twitter auth login
-./.venv/bin/twitter status
+uv sync --directory vendor/twitter-cli --locked
+./vendor/twitter-cli/.venv/bin/twitter status
 ```
 
-When `vendor/twitter-cli/.venv/bin/twitter` exists, `x-tui` auto-detects it by default. Packaged installs still support `X_TUI_TWITTER_CMD` and `PATH` fallback.
+Both the source entrypoint and the local `dist/cli.js` build prefer `X_TUI_TWITTER_CMD`, then `vendor/twitter-cli/.venv/bin/twitter`, then `twitter` on `PATH`.
+
+The npm package ships the TUI only. For npm or npx, run this from the repository root before launching x-tui.
+
+```bash
+export X_TUI_TWITTER_CMD="$PWD/vendor/twitter-cli/.venv/bin/twitter"
+```
 
 ## Verification
 
 ```bash
 cd vendor/twitter-cli
-uv sync --extra dev
+uv sync --locked --extra dev
 uv run pytest -q
 uv run ruff check .
+uv run mypy twitter_cli
 ```
 
 From the repo root:

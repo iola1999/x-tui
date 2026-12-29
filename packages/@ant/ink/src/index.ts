@@ -21,6 +21,7 @@ export { default as Ink } from './core/ink.js'
 // Keybindings
 // ============================================================
 export { useKeybinding, useKeybindings } from './keybindings/useKeybinding.js'
+export { setAppCallbacks } from './components/App.js'
 export {
   KeybindingProvider,
   useKeybindingContext,
@@ -104,7 +105,7 @@ export { default as styles } from './core/styles.js'
 export { clamp } from './core/layout/geometry.js'
 export { getTerminalFocusState, getTerminalFocused, subscribeTerminalFocus } from './core/terminal-focus-state.js'
 export { supportsHyperlinks } from './core/supports-hyperlinks.js'
-export { scheduleAfterRenderFrom, subscribeAfterEveryRenderFrom } from './core/dom.js'
+export { registerFrameOverlay, type FrameOverlay } from './core/dom.js'
 export { nodeCache } from './core/node-cache.js'
 
 // ============================================================
@@ -160,6 +161,7 @@ export {
   useTheme,
   useThemeSetting,
 } from './theme/ThemeProvider.js'
+export { getSystemThemeName } from './theme/systemTheme.js'
 export { default as Box } from './theme/ThemedBox.js'
 export type { Props as BoxProps } from './theme/ThemedBox.js'
 export { default as Text, TextHoverColorContext } from './theme/ThemedText.js'

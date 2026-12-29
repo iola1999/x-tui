@@ -387,17 +387,6 @@ export default class Ink {
       noop, // onRecoverableError
       noop, // onDefaultTransitionIndicator
     )
-
-    // @ts-ignore MACRO-replaced comparison — always false in production builds
-    if ("production" === 'development') {
-      reconciler.injectIntoDevTools({
-        bundleType: 0,
-        // Reporting React DOM's version, not Ink's
-        // See https://github.com/facebook/react/issues/16666#issuecomment-532639905
-        version: '16.13.1',
-        rendererPackageName: 'ink',
-      })
-    }
   }
 
   private handleResume = () => {
@@ -908,45 +897,23 @@ export default class Ink {
       }
     }
 
+    if (flickers.length > 0) this.rootNode.paintedOverlays = undefined
+    dom.applyFrameOverlays(this.rootNode, optimized, terminalWidth, terminalRows)
     const tWrite = performance.now()
     writeDiffToTerminal(
       this.terminal,
       optimized,
       this.altScreenActive && !SYNC_OUTPUT_SUPPORTED,
     )
-    const afterRenderCallbacks = this.rootNode.afterRenderCallbacks
-    const afterEveryRenderCallbacks = this.rootNode.afterEveryRenderCallbacks
     debugNativeImageFrame('ink-frame-written', {
-      callbacks: afterRenderCallbacks?.size ?? 0,
-      subscriptions: afterEveryRenderCallbacks?.size ?? 0,
+      subscriptions: this.rootNode.frameOverlays?.size ?? 0,
+      images: this.rootNode.paintedOverlays?.size ?? 0,
       terminalRows,
       terminalWidth,
       hasDiff,
       patches: optimized.length,
       scrollDrainPending: frame.scrollDrainPending,
     })
-    if (afterRenderCallbacks && afterRenderCallbacks.size > 0) {
-      this.rootNode.afterRenderCallbacks = undefined
-      queueMicrotask(() => {
-        debugNativeImageFrame('ink-after-render-callbacks', {
-          callbacks: afterRenderCallbacks.size,
-          terminalRows,
-          terminalWidth,
-        })
-        for (const callback of afterRenderCallbacks) callback()
-      })
-    }
-    if (afterEveryRenderCallbacks && afterEveryRenderCallbacks.size > 0) {
-      const callbacks = [...afterEveryRenderCallbacks]
-      queueMicrotask(() => {
-        debugNativeImageFrame('ink-after-every-render-callbacks', {
-          callbacks: callbacks.length,
-          terminalRows,
-          terminalWidth,
-        })
-        for (const callback of callbacks) callback()
-      })
-    }
     const writeMs = performance.now() - tWrite
 
     // Update blit safety for the NEXT frame. The frame just rendered
@@ -1224,6 +1191,7 @@ export default class Ink {
    * matches the physical cursor after ENTER_ALT_SCREEN + CSI H (home).
    */
   private resetFramesForAltScreen(): void {
+    this.rootNode.paintedOverlays = undefined
     const rows = this.terminalRows
     const cols = this.terminalColumns
     const blank = (): Frame => ({

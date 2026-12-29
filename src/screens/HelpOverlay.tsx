@@ -1,12 +1,23 @@
 import React from 'react'
-import { Box, Text } from '@anthropic/ink'
+import { Box, ScrollBox, Text, useInput, type ScrollBoxHandle } from '@anthropic/ink'
 import { BINDING_HELP } from '../keybindings/bindings.js'
-import { TW_BLUE, TW_DIM } from '../theme/twitterTheme.js'
+import { useTwitterTheme } from '../theme/twitterTheme.js'
 
 export function HelpOverlay(): React.ReactNode {
+  const colors = useTwitterTheme()
+  const scroll = React.useRef<ScrollBoxHandle>(null)
+  useInput((input, key) => {
+    const box = scroll.current
+    if (!box) return
+    if (key.wheelDown || key.downArrow || input === 'j') box.scrollBy(1)
+    if (key.wheelUp || key.upArrow || input === 'k') box.scrollBy(-1)
+    if (key.pageDown || input === ' ') box.scrollBy(box.getViewportHeight() - 1)
+    if (key.pageUp) box.scrollBy(1 - box.getViewportHeight())
+  })
   return (
+    <ScrollBox ref={scroll} flexDirection="column" flexGrow={1}>
     <Box flexDirection="column" padding={2}>
-      <Text bold color={TW_BLUE}>
+      <Text bold color={colors.blue}>
         Keyboard reference
       </Text>
       <Box marginTop={1} flexDirection="column" gap={1}>
@@ -17,9 +28,9 @@ export function HelpOverlay(): React.ReactNode {
               {section.rows.map(row => (
                 <Box key={row.keys} flexDirection="row">
                   <Box width={28}>
-                    <Text color={TW_BLUE}>{row.keys}</Text>
+                    <Text color={colors.blue}>{row.keys}</Text>
                   </Box>
-                  <Text color={TW_DIM}>{row.action}</Text>
+                  <Text color={colors.dim}>{row.action}</Text>
                 </Box>
               ))}
             </Box>
@@ -27,8 +38,9 @@ export function HelpOverlay(): React.ReactNode {
         ))}
       </Box>
       <Box marginTop={2}>
-        <Text color={TW_DIM}>Press Esc to close.</Text>
+        <Text color={colors.dim}>Press Esc to close.</Text>
       </Box>
     </Box>
+    </ScrollBox>
   )
 }

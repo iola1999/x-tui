@@ -1,3 +1,5 @@
+import { wrapForMultiplexer } from '@anthropic/ink'
+
 /**
  * Kitty graphics protocol.
  * https://sw.kovidgoyal.net/kitty/graphics-protocol/
@@ -8,16 +10,6 @@
  */
 
 const CHUNK_SIZE = 4096
-const ESC = '\x1b'
-
-function maybeTmuxWrap(body: string): string {
-  if (process.env.TMUX) {
-    const escaped = body.replaceAll(ESC, `${ESC}${ESC}`)
-    return `${ESC}Ptmux;${ESC}${escaped}${ESC}\\`
-  }
-  return body
-}
-
 export function encodeKitty(
   pngBytes: Uint8Array,
   opts: { widthCells?: number; heightCells?: number } = {},
@@ -28,7 +20,7 @@ export function encodeKitty(
   if (opts.heightCells) head.push(`r=${opts.heightCells}`)
 
   if (base64.length <= CHUNK_SIZE) {
-    return maybeTmuxWrap(`\x1b_G${head.join(',')};${base64}\x1b\\`)
+    return wrapForMultiplexer(`\x1b_G${head.join(',')};${base64}\x1b\\`)
   }
 
   const parts: string[] = []
@@ -45,12 +37,12 @@ export function encodeKitty(
       parts.push(`\x1b_Gm=${more};${chunk}\x1b\\`)
     }
   }
-  return maybeTmuxWrap(parts.join(''))
+  return parts.map(wrapForMultiplexer).join('')
 }
 
 export function deleteKittyPlacementAtCell(opts: {
   row: number
   col: number
 }): string {
-  return maybeTmuxWrap(`\x1b_Ga=d,d=P,x=${opts.col},y=${opts.row},q=2\x1b\\`)
+  return wrapForMultiplexer(`\x1b_Ga=d,d=P,x=${opts.col},y=${opts.row},q=2\x1b\\`)
 }

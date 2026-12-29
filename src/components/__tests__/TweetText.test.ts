@@ -42,13 +42,9 @@ describe('tokenizeTweet', () => {
     ])
   })
 
-  test('ignores @ not at a word start in username', () => {
-    // The regex matches @ followed by [A-Za-z0-9_]{1,30}; "@中" has no ASCII
-    // after the @, so it falls through as plain text.
+  test('leaves email addresses intact', () => {
     expect(tokenizeTweet('email me at bob@example.com')).toEqual([
-      { kind: 'text', value: 'email me at bob' },
-      { kind: 'mention', handle: 'example' },
-      { kind: 'text', value: '.com' },
+      { kind: 'text', value: 'email me at bob@example.com' },
     ])
   })
 

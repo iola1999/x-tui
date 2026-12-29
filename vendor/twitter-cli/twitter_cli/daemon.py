@@ -6,7 +6,10 @@ import json
 import sys
 from typing import TYPE_CHECKING
 
+import click
+
 from .auth import get_cookies
+from .cli import _upload_images
 from .client import TwitterClient
 from .config import load_config
 from .exceptions import TwitterError
@@ -29,6 +32,9 @@ class DaemonState:
         if self._client is None:
             self._client = self._client_factory()
         return self._client
+
+    def invalidate_client(self) -> None:
+        self._client = None
 
 
 def _default_client_factory() -> TwitterClient:
@@ -175,30 +181,25 @@ def handle_daemon_request(state: DaemonState, request: Dict[str, Any]) -> Dict[s
             user_id = client.resolve_user_id(handle)
             client.unfollow_user(user_id)
             return {"id": req_id, "ok": True, "result": _write_payload("unfollow", user_id)}
-        if op == "post":
-            tweet_id = client.create_tweet(
-                str(params["text"]),
-                reply_to_id=params.get("replyTo"),
-                media_ids=list(params.get("images") or []) or None,
-            )
-            return {"id": req_id, "ok": True, "result": _write_payload("post", tweet_id)}
-        if op == "reply":
-            tweet_id = client.create_tweet(
-                str(params["text"]),
-                reply_to_id=str(params["id"]),
-                media_ids=list(params.get("images") or []) or None,
-            )
-            return {"id": req_id, "ok": True, "result": _write_payload("reply", tweet_id, replyTo=str(params["id"]))}
-        if op == "quote":
-            tweet_id = client.quote_tweet(
-                str(params["id"]),
-                str(params["text"]),
-                media_ids=list(params.get("images") or []) or None,
-            )
-            return {"id": req_id, "ok": True, "result": _write_payload("quote", tweet_id, quotedId=str(params["id"]))}
+        if op in ("post", "reply", "quote"):
+            text = str(params["text"])
+            target = params.get("replyTo") if op == "post" else str(params["id"])
+            images = tuple(params.get("images") or ())
+            media_ids = _upload_images(client, images, rich_output=False) or None
+            if op == "quote":
+                tweet_id = client.quote_tweet(str(target), text, media_ids=media_ids)
+                payload = _write_payload(op, tweet_id, quotedId=target)
+            else:
+                tweet_id = client.create_tweet(text, reply_to_id=target, media_ids=media_ids)
+                payload = _write_payload(op, tweet_id)
+                if op == "reply":
+                    payload["data"]["replyTo"] = target
+            return {"id": req_id, "ok": True, "result": payload}
 
         raise RuntimeError("Unsupported daemon op: %s" % op)
-    except (TwitterError, RuntimeError, KeyError, ValueError) as exc:
+    except (TwitterError, RuntimeError, KeyError, ValueError, click.UsageError, OSError) as exc:
+        if isinstance(exc, TwitterError) and exc.error_code == "not_authenticated":
+            state.invalidate_client()
         return {
             "id": req_id,
             "ok": False,

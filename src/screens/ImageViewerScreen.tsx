@@ -1,21 +1,17 @@
-import type React from 'react'
-import { useEffect, useState } from 'react'
-import { Box, RawAnsi, Text, useKeybinding, useRegisterKeybindingContext, useTerminalSize } from '@anthropic/ink'
-import sharp from 'sharp'
-import { pop, updateCurrentImageViewerIndex } from '../state/store.js'
-import { getMediaBuffer } from '../services/mediaCache.js'
-import { renderHalfblock } from '../utils/imageEncoders/halfblock.js'
-import { getTerminalCaps } from '../utils/terminalCaps.js'
-import { LoadingLine } from '../components/Spinner.js'
-import { NativeImageBox } from '../components/NativeImageBox.js'
-import { TW_BLUE, TW_DIM } from '../theme/twitterTheme.js'
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import {
-  buildNativeImageSequence,
-  fitNativeImageBox,
-  type NativeImageProtocol,
-  resolveNativeImageProtocol,
-  resolveImageViewerMode,
-} from './imageViewerNative.js'
+  Box,
+  type DOMElement,
+  measureElement,
+  Text,
+  useInput,
+  useKeybinding,
+  useRegisterKeybindingContext,
+  useTerminalSize,
+} from '@anthropic/ink'
+import { currentScreen, pop, updateCurrentImageViewerIndex } from '../state/store.js'
+import { ImageBox } from '../components/NativeImageBox.js'
+import { useTwitterTheme } from '../theme/twitterTheme.js'
 
 type Props = {
   urls: string[]
@@ -23,121 +19,50 @@ type Props = {
   tweetId?: string
 }
 
-type AnsiRendered = {
-  kind: 'ansi'
-  lines: string[]
-  width: number
-  height: number
+function stepImage(delta: number) {
+  const screen = currentScreen()
+  if (screen.kind !== 'imageViewer' || !screen.urls.length) return
+  const count = screen.urls.length
+  updateCurrentImageViewerIndex((screen.index + delta % count + count) % count)
 }
 
-type NativeRendered = {
-  kind: 'native'
-  protocol: NativeImageProtocol
-  sequence: string
-  widthCells: number
-  heightCells: number
-}
-
-type Rendered = AnsiRendered | NativeRendered | null
-
-export function ImageViewerScreen({ urls, index, tweetId }: Props): React.ReactNode {
+export function ImageViewerScreen({ urls, index, tweetId }: Props): ReactNode {
+  const colors = useTwitterTheme()
   useRegisterKeybindingContext('ImageViewer', true)
-  const size = useTerminalSize()
-  const [rendered, setRendered] = useState<Rendered>(null)
-  const [error, setError] = useState<string | null>(null)
-  const protocol = getTerminalCaps().protocol
-  const nativeProtocol = resolveNativeImageProtocol(protocol)
-  const mode = resolveImageViewerMode(protocol)
-  const current = index
+  // Subscribe to resizes, but measure the space left after the title and bars wrap.
+  useTerminalSize()
+  const body = useRef<DOMElement | null>(null)
+  const [bounds, setBounds] = useState({ width: 0, height: 0 })
+  useLayoutEffect(() => {
+    if (!body.current) return
+    const next = measureElement(body.current)
+    if (bounds.width !== next.width || bounds.height !== next.height) setBounds(next)
+  })
+  const maxCols = Math.max(1, bounds.width - 6)
+  const maxRows = Math.max(1, bounds.height - 1)
+  const url = urls[index]
 
-  const close = () => {
-    pop()
-  }
-  const prev = () => updateCurrentImageViewerIndex((current - 1 + urls.length) % urls.length)
-  const next = () => updateCurrentImageViewerIndex((current + 1) % urls.length)
+  useInput((input, key, event) => {
+    if (event.keypress.isPasted || key.ctrl || key.meta || input.length < 2) return
+    if (/^(h+|l+)$/.test(input)) stepImage(input[0] === 'l' ? input.length : -input.length)
+  })
 
-  useKeybinding('image:close', close, { context: 'ImageViewer' })
-  useKeybinding('image:prev', prev, { context: 'ImageViewer' })
-  useKeybinding('image:next', next, { context: 'ImageViewer' })
-
-  useEffect(() => {
-    let cancelled = false
-    setRendered(null)
-    setError(null)
-    const url = urls[current]
-    if (!url) return
-    ;(async () => {
-      try {
-        const buf = await getMediaBuffer(url)
-        if (cancelled) return
-        const imageBytes = new Uint8Array(buf)
-        if (mode === 'native' && nativeProtocol) {
-          const probe = await sharp(imageBytes, { failOn: 'none' }).metadata()
-          if (cancelled) return
-          const box = fitNativeImageBox({
-            columns: size?.columns ?? 80,
-            rows: size?.rows ?? 24,
-            imageWidth: probe.width ?? 1,
-            imageHeight: probe.height ?? 1,
-          })
-          const sequence = await buildNativeImageSequence(nativeProtocol, imageBytes, {
-            widthCells: box.widthCells,
-            heightCells: box.heightCells,
-            name: url.split('/').pop(),
-          })
-          if (cancelled) return
-          setRendered({
-            kind: 'native',
-            protocol: nativeProtocol,
-            sequence,
-            widthCells: box.widthCells,
-            heightCells: box.heightCells,
-          })
-          return
-        }
-        const cols = Math.max(8, Math.min(size?.columns ?? 80, 160))
-        const rows = Math.max(4, (size?.rows ?? 24) - 4)
-        const enc = await renderHalfblock(imageBytes, { cols, maxRows: rows })
-        if (cancelled) return
-        setRendered({ kind: 'ansi', ...enc })
-      } catch (e) {
-        if (!cancelled) setError((e as Error).message)
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [current, mode, nativeProtocol, size?.columns, size?.rows, urls])
-
-  const url = urls[current] ?? ''
+  useKeybinding('image:close', () => { pop() }, { context: 'ImageViewer' })
+  useKeybinding('image:prev', () => stepImage(-1), { context: 'ImageViewer' })
+  useKeybinding('image:next', () => stepImage(1), { context: 'ImageViewer' })
 
   return (
     <Box flexDirection="column" width="100%" height="100%" padding={1}>
       <Box flexShrink={0} flexDirection="row" justifyContent="space-between">
-        <Text color={TW_BLUE} bold>
-          Image {current + 1} / {urls.length}
+        <Text color={colors.blue} bold>
+          Image {index + 1} / {urls.length}
           {tweetId ? ` · tweet ${tweetId}` : ''}
         </Text>
-        <Text color={TW_DIM}>h/← prev · l/→ next · Esc close</Text>
+        <Text color={colors.dim}>h/← prev · l/→ next · Esc close</Text>
       </Box>
-      <Box flexGrow={1} alignItems="center" justifyContent="center">
-        {error ? (
-          <Text color="error">Error: {error}</Text>
-        ) : !rendered ? (
-          <LoadingLine label={url ? `Loading ${url}` : 'Loading image'} />
-        ) : rendered.kind === 'native' ? (
-          <NativeImageBox
-            protocol={rendered.protocol}
-            paintKey={url}
-            sequence={rendered.sequence}
-            widthCells={rendered.widthCells}
-            heightCells={rendered.heightCells}
-            debugLabel={`viewer:${url}`}
-          />
-        ) : (
-          <Box flexDirection="column" flexShrink={0}>
-            <RawAnsi lines={rendered.lines} width={rendered.width} />
-          </Box>
+      <Box ref={body} flexGrow={1} flexBasis={0} alignItems="center" justifyContent="center">
+        {!url ? <Text color={colors.dim}>[unavailable]</Text> : bounds.width > 0 && bounds.height > 0 && (
+          <ImageBox key={`${url}:${maxCols}:${maxRows}`} url={url} maxCols={maxCols} maxRows={maxRows} />
         )}
       </Box>
     </Box>

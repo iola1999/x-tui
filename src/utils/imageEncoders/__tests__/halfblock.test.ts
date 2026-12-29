@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import sharp from 'sharp'
+import stripAnsi from 'strip-ansi'
 import { renderHalfblock } from '../halfblock.js'
 
 async function makePng(w: number, h: number, rgb: [number, number, number]): Promise<Uint8Array> {
@@ -28,7 +29,7 @@ describe('renderHalfblock', () => {
     const { lines } = await renderHalfblock(png, { cols: 4, maxRows: 2 })
     for (const line of lines) {
       // Strip ANSI, count ▀ glyphs.
-      const stripped = line.replace(/\x1b\[[0-9;]*m/g, '')
+      const stripped = stripAnsi(line)
       // Solid RGB → halfblock should be all ▀ (fg=bg top=bottom).
       const blocks = Array.from(stripped).filter(c => c === '▀').length
       expect(blocks).toBe(4)

@@ -1,7 +1,9 @@
 import type React from 'react'
-import { Box, Text, useKeybindingContext } from '@anthropic/ink'
+import { Box, Text, useKeybindingContext, useTerminalSize } from '@anthropic/ink'
+import { useListEntry } from '../state/listCache.js'
+import { SPLIT_COLUMNS } from './timelineLayout.js'
 import { currentScreen, type Screen, useStore } from '../state/store.js'
-import { TW_BLUE, TW_DIM, TW_SUBTLE } from '../theme/twitterTheme.js'
+import { useTwitterTheme } from '../theme/twitterTheme.js'
 
 export function screenLabelFor(s: Screen): string {
   switch (s.kind) {
@@ -36,7 +38,7 @@ export function screenLabelFor(s: Screen): string {
 export function screenHintsFor(s: Screen): string {
   switch (s.kind) {
     case 'compose':
-      return '⏎ send · Ctrl+I image · Esc cancel'
+      return 'Ctrl+Enter send · Ctrl+I image · Esc cancel'
     case 'imageViewer':
       return 'h/← prev · l/→ next · Esc close'
     case 'help':
@@ -82,13 +84,24 @@ export function formatPendingChord(chord: Keystroke[] | null): string | null {
 }
 
 export function StatusBar(): React.ReactNode {
+  const colors = useTwitterTheme()
   const toast = useStore(s => s.toasts.at(-1) ?? null)
   const screen = useStore(currentScreen)
+  const editingSearch = useStore(s => s.search.inputting)
+  const { columns } = useTerminalSize()
+  const entry = useListEntry(screen.kind === 'feed' || screen.kind === 'bookmarks' ? screen.kind : null)
 
   const { pendingChord } = useKeybindingContext()
   const chordHint = formatPendingChord(pendingChord)
-  const label = screenLabelFor(screen)
-  const hints = screenHintsFor(screen)
+  const label = entry?.tweets.length
+    ? [screen.kind === 'feed' ? 'Home' : 'Bookmarks', entry.focusedIndex + 1, '/', entry.tweets.length].join(' ')
+    : screenLabelFor(screen)
+  const reader = columns >= SPLIT_COLUMNS && ['feed', 'bookmarks', 'profile', 'search'].includes(screen.kind)
+  const compactHint = screen.kind === 'compose' || (screen.kind === 'search' && editingSearch)
+    ? 'Esc cancel' : screen.kind === 'help' || screen.kind === 'imageViewer' ? 'Esc close' : '? help'
+  const hints = screen.kind === 'search' && editingSearch
+    ? 'Enter search · Esc cancel · Ctrl+C quit'
+    : reader ? 'j/k select · PgUp/PgDn read · ⏎ open · / search · ? help · q quit' : screenHintsFor(screen)
 
   return (
     <Box
@@ -97,26 +110,26 @@ export function StatusBar(): React.ReactNode {
       justifyContent="space-between"
       paddingX={1}
       borderStyle="single"
-      borderColor={TW_SUBTLE}
+      borderColor={colors.divider}
       borderBottom={false}
       borderLeft={false}
       borderRight={false}
     >
-      <Box flexDirection="row" gap={1}>
-        <Text color={TW_BLUE} bold>
+      <Box flexDirection="row" gap={1} flexShrink={1}>
+        <Text color={colors.blue} bold>
           {label}
         </Text>
         {toast && (
           <Text
-            color={toast.kind === 'error' ? 'error' : toast.kind === 'success' ? 'success' : TW_BLUE}
+            color={toast.kind === 'error' ? 'error' : toast.kind === 'success' ? 'success' : colors.blue}
           >
             · {toastIcon(toast.kind)} {toast.text}
           </Text>
         )}
       </Box>
       <Box flexDirection="row" gap={1}>
-        {chordHint && <Text color={TW_BLUE}>{chordHint}</Text>}
-        <Text color={TW_DIM}>{hints}</Text>
+        {chordHint && <Text color={colors.blue}>{chordHint}</Text>}
+        {!toast && <Text color={colors.dim} wrap="truncate-end">{columns < 68 ? compactHint : hints}</Text>}
       </Box>
     </Box>
   )

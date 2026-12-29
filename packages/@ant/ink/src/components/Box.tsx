@@ -87,9 +87,11 @@ function Box({
   warn.ifNotInteger(style.rowGap, 'rowGap')
 
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: Ink dispatches input to terminal layout nodes.
     <ink-box
       ref={ref}
       tabIndex={tabIndex}
+      // biome-ignore lint/a11y/noAutofocus: Ink's focus manager handles this flag on mount.
       autoFocus={autoFocus}
       onClick={onClick}
       onFocus={onFocus as unknown as (event: React.FocusEvent<Element, Element>) => void}

@@ -1,6 +1,7 @@
-import React, { useMemo } from 'react'
-import { Box, Link, Text } from '@anthropic/ink'
-import { TW_BLUE, TW_DIM } from '../theme/twitterTheme.js'
+import type React from 'react'
+import { useMemo } from 'react'
+import { Link, Text, type RGBColor } from '@anthropic/ink'
+import { useTwitterTheme } from '../theme/twitterTheme.js'
 
 type Segment =
   | { kind: 'text'; value: string }
@@ -16,10 +17,9 @@ type Segment =
  */
 export function tokenizeTweet(text: string): Segment[] {
   const segments: Segment[] = []
-  const re = /(@([A-Za-z0-9_]{1,30}))|(#([^\s#@]{1,60}))|((?:https?:\/\/)[^\s]+)/g
+  const re = /(?<![A-Za-z0-9_])(@([A-Za-z0-9_]{1,30}))|(#([^\s#@]{1,60}))|((?:https?:\/\/)[^\s]+)/g
   let last = 0
-  let m: RegExpExecArray | null
-  while ((m = re.exec(text)) !== null) {
+  for (const m of text.matchAll(re)) {
     if (m.index > last) segments.push({ kind: 'text', value: text.slice(last, m.index) })
     if (m[2]) {
       segments.push({ kind: 'mention', handle: m[2] })
@@ -28,52 +28,36 @@ export function tokenizeTweet(text: string): Segment[] {
     } else if (m[5]) {
       segments.push({ kind: 'url', url: m[5] })
     }
-    last = re.lastIndex
+    last = m.index + m[0].length
   }
   if (last < text.length) segments.push({ kind: 'text', value: text.slice(last) })
   return segments
 }
 
-export function TweetText({
-  text,
-  onMention,
-}: {
-  text: string
-  onMention?: (handle: string) => void
-}): React.ReactNode {
+export function TweetText({ text, color }: { text: string; color?: RGBColor }): React.ReactNode {
+  const colors = useTwitterTheme()
   const segments = useMemo(() => tokenizeTweet(text), [text])
   return (
-    <Box flexDirection="row" flexWrap="wrap">
+    <Text color={color} wrap="wrap">
       {segments.map((s, i) => {
-        if (s.kind === 'text') {
-          return (
-            <Text key={i} wrap="wrap">
-              {s.value}
-            </Text>
-          )
+        switch (s.kind) {
+          case 'mention':
+            return (
+              <Link key={i} url={`https://x.com/${s.handle}`}>
+                <Text color={colors.blue}>@{s.handle}</Text>
+              </Link>
+            )
+          case 'hashtag':
+            return <Text key={i} color={colors.blue}>#{s.tag}</Text>
+          case 'url':
+            return (
+              <Link key={i} url={s.url}>
+                <Text color={colors.blue} underline>{s.url}</Text>
+              </Link>
+            )
         }
-        if (s.kind === 'mention') {
-          const open = onMention ? () => onMention(s.handle) : undefined
-          return (
-            <Box key={i} onClick={open}>
-              <Text color={TW_BLUE}>{`@${s.handle}`}</Text>
-            </Box>
-          )
-        }
-        if (s.kind === 'hashtag') {
-          return (
-            <Text key={i} color={TW_BLUE}>{`#${s.tag}`}</Text>
-          )
-        }
-        // url — use Link so iTerm2/Ghostty can open via Cmd+click natively.
-        return (
-          <Link key={i} url={s.url}>
-            <Text color={TW_BLUE} underline>
-              {s.url}
-            </Text>
-          </Link>
-        )
+        return s.value
       })}
-    </Box>
+    </Text>
   )
 }

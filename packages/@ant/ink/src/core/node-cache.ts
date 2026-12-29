@@ -1,21 +1,8 @@
 import type { DOMElement } from './dom.js'
 import type { Rectangle } from './layout/geometry.js'
 
-/**
- * Cached layout bounds for each rendered node (used for blit + clearing).
- * `top` is the yoga-local getComputedTop() — stored so ScrollBox viewport
- * culling can skip yoga reads for clean children whose position hasn't
- * shifted (O(dirty) instead of O(mounted) first-pass).
- */
-export type CachedLayout = {
-  x: number
-  y: number
-  width: number
-  height: number
-  top?: number
-}
-
-export const nodeCache = new WeakMap<DOMElement, CachedLayout>()
+/** Absolute bounds of rendered nodes for hit testing and frame reuse. */
+export const nodeCache = new WeakMap<DOMElement, Rectangle>()
 
 /** Rects of removed children that need clearing on next render */
 export const pendingClears = new WeakMap<DOMElement, Rectangle[]>()

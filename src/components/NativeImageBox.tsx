@@ -1,284 +1,94 @@
 import type React from 'react'
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
-import { Box, type DOMElement, useTerminalSize } from '@anthropic/ink'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Box, RawAnsi, Text, registerFrameOverlay, type DOMElement, type FrameOverlay } from '@anthropic/ink'
+import sharp from 'sharp'
+import { getMediaBuffer } from '../services/mediaCache.js'
+import { getTerminalCaps } from '../utils/terminalCaps.js'
+import { renderHalfblock } from '../utils/imageEncoders/halfblock.js'
+import { useTwitterTheme } from '../theme/twitterTheme.js'
+import { LoadingLine } from './Spinner.js'
 import {
   buildNativeImageClearSequence,
+  buildNativeImageSequence,
   debugNativeImage,
-  describeNativeImageElement,
+  fitImageCellsIntoBox,
   measureNativeImagePlacement,
-  subscribeAfterEveryInkRenderForElement,
-  type NativeImagePaintedState,
+  resolveNativeImageProtocol,
   type NativeImageProtocol,
-  runAfterInkRenderForElement,
-  shouldReuseNativeImagePaint,
 } from '../screens/imageViewerNative.js'
 
-type Props = {
+type NativeImage = {
   protocol: NativeImageProtocol
-  paintKey: string
   sequence: string
   widthCells: number
   heightCells: number
-  debugLabel?: string
 }
 
-const MAX_LAYOUT_SETTLE_PASSES = 3
-const LAYOUT_SETTLE_DELAY_MS = 8
-
-export function NativeImageBox({
-  protocol,
-  paintKey,
-  sequence,
-  widthCells,
-  heightCells,
-  debugLabel,
-}: Props): React.ReactNode {
+function NativeImageBox({ protocol, sequence, widthCells, heightCells, label }: NativeImage & {
+  label: string
+}): React.ReactNode {
   const ref = useRef<DOMElement | null>(null)
-  const size = useTerminalSize()
-  const paintedRef = useRef<NativeImagePaintedState | null>(null)
-  const drawTokenRef = useRef(0)
-  const instanceIdRef = useRef(`native-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`)
-  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const instanceId = instanceIdRef.current
-
-  const cancelPendingSettle = useCallback((): void => {
-    const timer = settleTimerRef.current
-    if (!timer) return
-    clearTimeout(timer)
-    settleTimerRef.current = null
-  }, [])
-
-  const clearPainted = useCallback((): void => {
-    const painted = paintedRef.current
-    if (!painted) return
-    debugNativeImage('clear', {
-      label: debugLabel,
-      instanceId,
-      protocol: painted.protocol,
-      row: painted.row,
-      col: painted.col,
-      widthCells: painted.widthCells,
-      heightCells: painted.heightCells,
-    })
-    process.stdout.write(buildNativeImageClearSequence(painted.protocol, painted))
-    paintedRef.current = null
-  }, [debugLabel, instanceId])
-
-  const scheduleDraw = useCallback(
-    (
-      drawToken: number,
-      baselinePlacement: { row: number; col: number; height: number; visible: boolean },
-      attempt: number,
-    ): void => {
-      const scheduledFrom = ref.current
-      if (!scheduledFrom) return
-      debugNativeImage('schedule-after-render', {
-        label: debugLabel,
-        instanceId,
-        drawToken,
-        attempt,
-        baselineRow: baselinePlacement.row,
-        baselineCol: baselinePlacement.col,
-        baselineHeight: baselinePlacement.height,
-        baselineVisible: baselinePlacement.visible,
-        widthCells,
-        heightCells,
-        ...describeNativeImageElement(scheduledFrom),
-      })
-      runAfterInkRenderForElement(scheduledFrom, () => {
-        if (drawTokenRef.current !== drawToken) return
-        const latest = ref.current
-        if (!latest) return
-        const latestPlacement = measureNativeImagePlacement(latest, size?.rows ?? 24)
-        const latestDebug = describeNativeImageElement(latest)
-        if (!latestPlacement.visible) {
-          debugNativeImage('skip-after-render', {
-            label: debugLabel,
-            instanceId,
-            drawToken,
-            attempt,
-            row: latestPlacement.row,
-            col: latestPlacement.col,
-            height: latestPlacement.height,
-            visible: latestPlacement.visible,
-            ...latestDebug,
-          })
-          clearPainted()
-          return
-        }
-
-        if (
-          attempt < MAX_LAYOUT_SETTLE_PASSES &&
-          (latestPlacement.row !== baselinePlacement.row ||
-            latestPlacement.col !== baselinePlacement.col)
-        ) {
-          debugNativeImage('defer-layout-shift', {
-            label: debugLabel,
-            instanceId,
-            drawToken,
-            attempt,
-            fromRow: baselinePlacement.row,
-            fromCol: baselinePlacement.col,
-            toRow: latestPlacement.row,
-            toCol: latestPlacement.col,
-            ...latestDebug,
-          })
-          cancelPendingSettle()
-          const timer = setTimeout(() => {
-            settleTimerRef.current = null
-            scheduleDraw(drawToken, latestPlacement, attempt + 1)
-          }, LAYOUT_SETTLE_DELAY_MS)
-          timer.unref?.()
-          settleTimerRef.current = timer
-          return
-        }
-
-        const latestPaint: NativeImagePaintedState = {
-          protocol,
-          paintKey,
-          row: latestPlacement.row,
-          col: latestPlacement.col,
-          widthCells,
-          heightCells,
-        }
-        if (shouldReuseNativeImagePaint(paintedRef.current, latestPaint)) {
-          debugNativeImage('reuse-after-render', {
-            label: debugLabel,
-            instanceId,
-            drawToken,
-            attempt,
-            row: latestPlacement.row,
-            col: latestPlacement.col,
-            widthCells,
-            heightCells,
-            ...latestDebug,
-          })
-          return
-        }
-        clearPainted()
-        debugNativeImage('draw', {
-          label: debugLabel,
-          instanceId,
-          drawToken,
-          attempt,
-          row: latestPlacement.row,
-          col: latestPlacement.col,
-          height: latestPlacement.height,
-          widthCells,
-          heightCells,
-          ...latestDebug,
-        })
-        process.stdout.write(
-          `\x1b7\x1b[${latestPlacement.row};${latestPlacement.col}H${sequence}\x1b8`,
-        )
-        paintedRef.current = latestPaint
-      })
-    },
-    [
-      cancelPendingSettle,
-      clearPainted,
-      debugLabel,
-      heightCells,
-      instanceId,
-      paintKey,
-      protocol,
-      sequence,
-      size?.rows,
-      widthCells,
-    ],
-  )
-
-  const requestDraw = useCallback((): void => {
-    const el = ref.current
-    if (!el) return
-    const placement = measureNativeImagePlacement(el, size?.rows ?? 24)
-    const nextToken = drawTokenRef.current + 1
-    drawTokenRef.current = nextToken
-    debugNativeImage('measure', {
-      label: debugLabel,
-      instanceId,
-      drawToken: nextToken,
-      row: placement.row,
-      col: placement.col,
-      height: placement.height,
-      widthCells,
-      heightCells,
-      visible: placement.visible,
-      terminalRows: size?.rows ?? 24,
-      ...describeNativeImageElement(el),
-    })
-
-    if (!placement.visible) {
-      debugNativeImage('skip', {
-        label: debugLabel,
-        instanceId,
-        drawToken: nextToken,
-        row: placement.row,
-        col: placement.col,
-        height: placement.height,
-        visible: placement.visible,
-        ...describeNativeImageElement(el),
-      })
-      clearPainted()
-      return
-    }
-
-    const nextPaint: NativeImagePaintedState = {
-      protocol,
-      paintKey,
-      row: placement.row,
-      col: placement.col,
-      widthCells,
-      heightCells,
-    }
-
-    if (shouldReuseNativeImagePaint(paintedRef.current, nextPaint)) {
-      debugNativeImage('reuse', {
-        label: debugLabel,
-        instanceId,
-        drawToken: nextToken,
-        row: placement.row,
-        col: placement.col,
-        widthCells,
-        heightCells,
-        ...describeNativeImageElement(el),
-      })
-      return
-    }
-
-    clearPainted()
-    scheduleDraw(nextToken, placement, 0)
-  }, [
-    clearPainted,
-    debugLabel,
-    heightCells,
-    instanceId,
-    paintKey,
-    protocol,
-    scheduleDraw,
-    size?.rows,
-    widthCells,
-  ])
-
   useLayoutEffect(() => {
-    cancelPendingSettle()
-    requestDraw()
-  })
-
-  useEffect(() => {
     const el = ref.current
     if (!el) return
-    return subscribeAfterEveryInkRenderForElement(el, requestDraw)
-  }, [requestDraw])
-
-  useEffect(
-    () => () => {
-      drawTokenRef.current += 1
-      cancelPendingSettle()
-      clearPainted()
-    },
-    [cancelPendingSettle, clearPainted],
-  )
-
+    let last: (FrameOverlay & { row: number; col: number }) | null = null
+    return registerFrameOverlay(el, (columns, rows) => {
+      const { row, col, visible } = measureNativeImagePlacement(el, rows, columns)
+      if (!visible) return null
+      if (last?.row === row && last.col === col) return last
+      debugNativeImage('draw', { label, protocol, row, col, widthCells, heightCells })
+      last = {
+        row,
+        col,
+        clear: buildNativeImageClearSequence(protocol, { row, col, widthCells, heightCells }),
+        draw: `\x1b7\x1b[${row};${col}H${sequence}\x1b8`,
+      }
+      return last
+    })
+  }, [protocol, sequence, widthCells, heightCells, label])
   return <Box ref={ref} flexShrink={0} width={widthCells} height={heightCells} />
+}
+
+type ImageProps = {
+  url: string
+  maxCols: number
+  maxRows: number
+  thumbnail?: boolean
+}
+
+async function encodeImage({ url, maxCols, maxRows, thumbnail }: ImageProps, signal: AbortSignal) {
+  const bytes = await getMediaBuffer(url)
+  signal.throwIfAborted()
+  const protocol = resolveNativeImageProtocol(getTerminalCaps().protocol)
+  if (!protocol) return renderHalfblock(bytes, { cols: Math.min(maxCols, 160), maxRows })
+  const { width, height } = await sharp(bytes, { failOn: 'none' }).metadata()
+  signal.throwIfAborted()
+  const cells = fitImageCellsIntoBox({ maxCols, maxRows, imageWidth: width, imageHeight: height })
+  const sequence = await buildNativeImageSequence(protocol, bytes, {
+    ...cells,
+    thumbnail,
+    name: url.split('/').pop(),
+  })
+  return { protocol, sequence, ...cells }
+}
+
+export function ImageBox({ url, maxCols, maxRows, thumbnail }: ImageProps): React.ReactNode {
+  const colors = useTwitterTheme()
+  const [image, setImage] = useState<Awaited<ReturnType<typeof encodeImage>> | Error | null>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    encodeImage({ url, maxCols, maxRows, thumbnail }, signal).then(
+      result => { if (!signal.aborted) setImage(result) },
+      error => { if (!signal.aborted) setImage(error instanceof Error ? error : new Error(String(error))) },
+    )
+    return () => controller.abort()
+  }, [url, maxCols, maxRows, thumbnail])
+
+  if (!image) return thumbnail ? <Text color={colors.dim}>[loading…]</Text> : <LoadingLine label="Loading image" />
+  if (image instanceof Error) {
+    return thumbnail ? <Text color={colors.dim}>[unavailable]</Text> : <Text color="error">Error: {image.message}</Text>
+  }
+  if ('lines' in image) return <RawAnsi lines={image.lines} width={image.width} />
+  return <NativeImageBox {...image} label={(thumbnail ? 'thumb:' : 'viewer:') + url} />
 }

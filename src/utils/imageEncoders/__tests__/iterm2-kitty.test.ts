@@ -27,7 +27,10 @@ describe('encodeITerm2', () => {
     process.env.TMUX = '/tmp/tmux'
     try {
       const out = encodeITerm2(PNG_1PX)
-      expect(out.startsWith('\x1bPtmux;\x1b')).toBe(true)
+      expect(out.startsWith('\x1bPtmux;\x1b\x1b]1337;')).toBe(true)
+      const kitty = encodeKitty(new Uint8Array(4096))
+      expect(kitty.match(/tmux;/g)).toHaveLength(2)
+      expect(kitty.startsWith('\x1bPtmux;\x1b\x1b_G')).toBe(true)
       expect(out.endsWith('\x1b\\')).toBe(true)
     } finally {
       if (saved === undefined) delete process.env.TMUX

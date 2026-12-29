@@ -1,3 +1,4 @@
+import type { Diff } from './frame.js'
 import type { FocusManager } from './focus.js'
 import { createLayoutNode } from './layout/engine.js'
 import type { LayoutNode } from './layout/node.js'
@@ -38,8 +39,8 @@ export type DOMElement = {
   onComputeLayout?: () => void
   onRender?: () => void
   onImmediateRender?: () => void
-  afterRenderCallbacks?: Set<() => void>
-  afterEveryRenderCallbacks?: Set<() => void>
+  frameOverlays?: Set<MeasureOverlay>
+  paintedOverlays?: Set<FrameOverlay>
   // Used to skip empty renders during React 19's effect double-invoke in test mode
   hasRenderedContent?: boolean
 
@@ -425,32 +426,42 @@ export const scheduleRenderFrom = (node?: DOMNode): void => {
   if (cur && cur.nodeName !== '#text') (cur as DOMElement).onRender?.()
 }
 
-export const scheduleAfterRenderFrom = (
-  node: DOMNode | undefined,
-  callback: () => void,
-): void => {
-  let cur: DOMNode | undefined = node
-  while (cur?.parentNode) cur = cur.parentNode
-  if (!cur || cur.nodeName === '#text') return
-  const root = cur as DOMElement
-  root.afterRenderCallbacks ??= new Set()
-  root.afterRenderCallbacks.add(callback)
-  root.onRender?.()
+export type FrameOverlay = { draw: string; clear: string }
+type MeasureOverlay = (columns: number, rows: number) => FrameOverlay | null
+
+/** Measure after scrolling settles for this frame. Reuse the object while its placement is unchanged. */
+export function registerFrameOverlay(node: DOMElement, measure: MeasureOverlay): () => void {
+  let root = node
+  while (root.parentNode) root = root.parentNode
+  root.frameOverlays ??= new Set()
+  const overlays = root.frameOverlays
+  overlays.add(measure)
+  return () => { overlays.delete(measure) }
 }
 
-export const subscribeAfterEveryRenderFrom = (
-  node: DOMNode | undefined,
-  callback: () => void,
-): (() => void) => {
-  let cur: DOMNode | undefined = node
-  while (cur?.parentNode) cur = cur.parentNode
-  if (!cur || cur.nodeName === '#text') return () => {}
-  const root = cur as DOMElement
-  root.afterEveryRenderCallbacks ??= new Set()
-  root.afterEveryRenderCallbacks.add(callback)
-  return () => {
-    root.afterEveryRenderCallbacks?.delete(callback)
+/** Clear old placements before text replaces them, then paint images in the same terminal write. */
+export function applyFrameOverlays(
+  root: DOMElement,
+  diff: Diff,
+  columns: number,
+  rows: number,
+): void {
+  const previous = root.paintedOverlays
+  if (!root.frameOverlays?.size && !previous?.size) return
+  const next = new Set<FrameOverlay>()
+  for (const measure of root.frameOverlays ?? []) {
+    const overlay = measure(columns, rows)
+    if (overlay) next.add(overlay)
   }
+  let clear = ''
+  for (const overlay of previous ?? []) {
+    if (!next.has(overlay)) clear += overlay.clear
+  }
+  if (clear) diff.unshift({ type: 'stdout', content: clear })
+  for (const overlay of next) {
+    if (!previous?.has(overlay)) diff.push({ type: 'stdout', content: overlay.draw })
+  }
+  root.paintedOverlays = next
 }
 
 export const setTextNodeValue = (node: TextNode, text: string): void => {

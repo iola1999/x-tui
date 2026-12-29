@@ -1,6 +1,7 @@
 import React, {
   type PropsWithChildren,
   type Ref,
+  useCallback,
   useImperativeHandle,
   useRef,
   useState,
@@ -107,15 +108,11 @@ function ScrollBox({
   const listenersRef = useRef(new Set<() => void>())
   const renderQueuedRef = useRef(false)
 
-  const notify = () => {
+  const notify = useCallback(() => {
     for (const l of listenersRef.current) l()
-  }
+  }, [])
 
-  function scrollMutated(el: DOMElement): void {
-    // Signal background intervals (IDE poll, LSP poll, GCS fetch, orphan
-    // check) to skip their next tick — they compete for the event loop and
-    // contributed to 1402ms max frame gaps during scroll drain.
-    // noop — injected by business layer via onScrollActivity callback
+  const scrollMutated = useCallback((el: DOMElement): void => {
     markDirty(el)
     markCommitStart()
     notify()
@@ -125,7 +122,7 @@ function ScrollBox({
       renderQueuedRef.current = false
       scheduleRenderFrom(el)
     })
-  }
+  }, [notify])
 
   useImperativeHandle(
     ref,
@@ -212,11 +209,7 @@ function ScrollBox({
         el.scrollClampMax = max
       },
     }),
-    // notify/scrollMutated are inline (no useCallback) but only close over
-    // refs + imports — stable. Empty deps avoids rebuilding the handle on
-    // every render (which re-registers the ref = churn).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [notify, scrollMutated],
   )
 
   // Structure: outer viewport (overflow:scroll, constrained height) >
@@ -245,7 +238,7 @@ function ScrollBox({
         overflowX: 'scroll',
         overflowY: 'scroll',
       }}
-      {...(stickyScroll ? { stickyScroll: true } : {})}
+      {...(stickyScroll === undefined ? {} : { stickyScroll })}
     >
       <Box flexDirection="column" flexGrow={1} flexShrink={0} width="100%">
         {children}

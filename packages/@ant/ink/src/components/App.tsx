@@ -474,9 +474,9 @@ export default class App extends PureComponent<Props, State> {
     }
     this.lastStdinTime = now
     try {
-      let chunk
-      while ((chunk = this.props.stdin.read() as string | null) !== null) {
-        // Process the input chunk
+      for (;;) {
+        const chunk: string | Buffer | null = this.props.stdin.read()
+        if (chunk === null) break
         this.processInput(chunk)
       }
     } catch (error) {

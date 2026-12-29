@@ -1,7 +1,7 @@
-import React from 'react'
+import type React from 'react'
 import { Box, Text } from '@anthropic/ink'
 import { type BootError, useStore } from '../state/store.js'
-import { TW_BLUE, TW_DIM } from '../theme/twitterTheme.js'
+import { useTwitterTheme } from '../theme/twitterTheme.js'
 
 /**
  * Content for each BootError kind. Exported so tests can pin the shape
@@ -18,17 +18,11 @@ export function bootErrorContent(err: BootError): {
     case 'cliMissing':
       return {
         icon: '🔎',
-        title: 'twitter CLI not found on PATH',
+        title: 'twitter CLI not found',
         body: [
-          'x-tui shells out to the `twitter` CLI for every request. It looks',
-          'like you don\'t have it installed (or it isn\'t on $PATH).',
-          '',
-          'Install with one of:',
-          '  uv tool install twitter-cli',
-          '  pipx install twitter-cli',
-          '  brew install jackwener/tap/twitter-cli',
-          '',
-          'Then run `twitter auth login` to sign in.',
+          'Install the bundled CLI from the x-tui repository root.',
+          '  uv sync --directory vendor/twitter-cli',
+          'For a separate installation, set X_TUI_TWITTER_CMD to the twitter executable.',
         ],
         retryHint: 'Press Ctrl+R to re-check after installing.',
       }
@@ -37,12 +31,8 @@ export function bootErrorContent(err: BootError): {
         icon: '🔒',
         title: 'Not signed in',
         body: [
-          'The twitter CLI is installed but has no active session.',
-          '',
-          'Run in another shell:',
-          '  twitter auth login',
-          '',
-          'Then come back here and press Ctrl+R to reload.',
+          'Sign in to x.com in a supported browser.',
+          'Run twitter status in another terminal to check your session.',
         ],
         retryHint: 'Ctrl+R once signed in.',
       }
@@ -63,23 +53,24 @@ export function bootErrorContent(err: BootError): {
  * global keybindings still work, so the user can switch tabs or quit.
  */
 export function BootGate({ children }: { children: React.ReactNode }): React.ReactNode {
+  const colors = useTwitterTheme()
   const err = useStore(s => s.bootError)
   if (!err) return <>{children}</>
   const { icon, title, body, retryHint } = bootErrorContent(err)
   return (
     <Box flexDirection="column" alignItems="center" justifyContent="center" flexGrow={1} padding={2}>
-      <Text color={TW_BLUE} bold>
+      <Text color={colors.blue} bold>
         {icon} {title}
       </Text>
       <Box marginTop={1} flexDirection="column" alignItems="flex-start">
         {body.map((line, i) => (
-          <Text key={i} color={line.startsWith('  ') ? TW_BLUE : undefined}>
+          <Text key={i} color={line.startsWith('  ') ? colors.blue : undefined}>
             {line || ' '}
           </Text>
         ))}
       </Box>
       <Box marginTop={1}>
-        <Text color={TW_DIM}>{retryHint}</Text>
+        <Text color={colors.dim}>{retryHint}</Text>
       </Box>
     </Box>
   )

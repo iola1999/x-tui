@@ -1,52 +1,26 @@
-type TwitterDaemonStdin =
-  | WritableStream<Uint8Array>
-  | {
-      write: (chunk: Uint8Array | string) => unknown
-      end?: () => void
-      flush?: () => unknown
-    }
-
-type DaemonWriter = {
-  write: (chunk: Uint8Array) => Promise<void>
-}
+type TwitterDaemonStdin = WritableStream<Uint8Array> | Bun.FileSink
 
 export type TwitterDaemonProcess = {
   stdin: TwitterDaemonStdin | null
   stdout: ReadableStream<Uint8Array> | null
   stderr: ReadableStream<Uint8Array> | null
   exited: Promise<number>
-  kill: (signal?: string) => void
+  kill: (signal?: NodeJS.Signals) => void
 }
-
-type DaemonEnvelope<T> =
-  | { id: string; ok: true; result: T }
-  | { id: string | null; ok: false; error?: { message?: string } }
 
 type Pending = {
   resolve: (value: any) => void
-  reject: (reason?: unknown) => void
+  reject: (reason: Error) => void
 }
 
-export class TwitterDaemonRemoteError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'TwitterDaemonRemoteError'
-  }
-}
-
-export class TwitterDaemonTransportError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'TwitterDaemonTransportError'
-  }
-}
+export class TwitterDaemonRemoteError extends Error {}
+export class TwitterDaemonTransportError extends Error {}
 
 export class TwitterDaemonClient {
   #spawn: () => TwitterDaemonProcess
   #proc: TwitterDaemonProcess | null = null
-  #writer: DaemonWriter | null = null
+  #writer: ((chunk: Uint8Array) => Promise<void>) | null = null
   #pending = new Map<string, Pending>()
-  #starting: Promise<void> | null = null
   #nextId = 1
   #stderrTail = ''
 
@@ -55,140 +29,107 @@ export class TwitterDaemonClient {
   }
 
   async request<T>(op: string, params: Record<string, unknown>): Promise<T> {
-    await this.#ensureStarted()
+    if (!this.#proc) this.#start()
+    const proc = this.#proc!
     const id = String(this.#nextId++)
-    const pending = new Promise<T>((resolve, reject) => {
+    const line = new TextEncoder().encode(`${JSON.stringify({ id, op, params })}\n`)
+    return new Promise<T>((resolve, reject) => {
       this.#pending.set(id, { resolve, reject })
+      this.#writer!(line).catch(err => this.#fail(proc, err.message))
     })
-    try {
-      await this.#writer!.write(new TextEncoder().encode(`${JSON.stringify({ id, op, params })}\n`))
-    } catch (err) {
-      this.#pending.delete(id)
-      throw new TwitterDaemonTransportError((err as Error).message)
-    }
-    return pending
   }
 
   close(): void {
-    try {
-      this.#proc?.kill('SIGTERM')
-    } catch {
-      // best-effort
-    }
+    if (this.#proc) this.#fail(this.#proc, 'twitter daemon closed')
   }
 
-  async #ensureStarted(): Promise<void> {
-    if (this.#proc && this.#writer) return
-    if (this.#starting) return this.#starting
-    this.#starting = this.#start()
-    try {
-      await this.#starting
-    } finally {
-      this.#starting = null
-    }
-  }
-
-  async #start(): Promise<void> {
+  #start(): void {
     let proc: TwitterDaemonProcess
     try {
       proc = this.#spawn()
     } catch (err) {
       throw new TwitterDaemonTransportError((err as Error).message)
     }
-    if (!proc.stdin || !proc.stdout) {
+    const { stdin, stdout, stderr } = proc
+    if (!stdin || !stdout) {
+      proc.kill('SIGTERM')
       throw new TwitterDaemonTransportError('twitter daemon requires piped stdin/stdout')
     }
-
     this.#proc = proc
-    this.#writer = this.#wrapWriter(proc.stdin)
-    void this.#readLoop(proc.stdout)
-    if (proc.stderr) void this.#readStderr(proc.stderr)
-    void proc.exited.then(code => this.#handleExit(code))
-  }
-
-  #wrapWriter(stdin: TwitterDaemonStdin): DaemonWriter {
-    if ('getWriter' in stdin && typeof stdin.getWriter === 'function') {
-      return stdin.getWriter()
-    }
-    if ('write' in stdin && typeof stdin.write === 'function') {
-      return {
-        write: async (chunk: Uint8Array) => {
-          await Promise.resolve(stdin.write(chunk))
-          if ('flush' in stdin && typeof stdin.flush === 'function') {
-            await Promise.resolve(stdin.flush())
-          }
-        },
+    this.#stderrTail = ''
+    if ('getWriter' in stdin) {
+      const writer = stdin.getWriter()
+      this.#writer = chunk => writer.write(chunk)
+    } else {
+      this.#writer = async chunk => {
+        await stdin.write(chunk)
+        await stdin.flush?.()
       }
     }
-    throw new TwitterDaemonTransportError('twitter daemon stdin is not writable')
+    void this.#readLoop(proc, stdout)
+    if (stderr) void this.#readStderr(proc, stderr)
   }
 
-  async #readLoop(stream: ReadableStream<Uint8Array>): Promise<void> {
+  async #readLoop(proc: TwitterDaemonProcess, stream: ReadableStream<Uint8Array>): Promise<void> {
     const reader = stream.getReader()
+    const decoder = new TextDecoder()
     let buffered = ''
+    try {
+      while (this.#proc === proc) {
+        const { value, done } = await reader.read()
+        if (this.#proc !== proc) return
+        buffered += decoder.decode(value, { stream: !done })
+        const lines = buffered.split('\n')
+        buffered = done ? '' : lines.pop()!
+        for (const line of lines) if (line.trim()) this.#handleLine(line)
+        if (done) break
+      }
+      // Drain stdout before rejecting outstanding requests. The process can
+      // exit while its final JSONL response is still buffered in the pipe.
+      const detail = this.#stderrTail.trim()
+      this.#fail(proc, `twitter daemon exited${detail ? `: ${detail}` : ''}`)
+    } catch (err) {
+      this.#fail(proc, (err as Error).message)
+    }
+  }
+
+  async #readStderr(proc: TwitterDaemonProcess, stream: ReadableStream<Uint8Array>): Promise<void> {
+    const reader = stream.getReader()
+    const decoder = new TextDecoder()
     try {
       while (true) {
         const { value, done } = await reader.read()
-        if (done) break
-        if (!value) continue
-        buffered += new TextDecoder().decode(value)
-        while (true) {
-          const nl = buffered.indexOf('\n')
-          if (nl < 0) break
-          const line = buffered.slice(0, nl).trim()
-          buffered = buffered.slice(nl + 1)
-          if (line) this.#handleLine(line)
-        }
+        if (this.#proc !== proc) return
+        this.#stderrTail = (this.#stderrTail + decoder.decode(value, { stream: !done })).slice(-4000)
+        if (done) return
       }
-      if (buffered.trim()) this.#handleLine(buffered.trim())
-    } catch (err) {
-      this.#rejectAll(new TwitterDaemonTransportError((err as Error).message))
-    }
-  }
-
-  async #readStderr(stream: ReadableStream<Uint8Array>): Promise<void> {
-    const reader = stream.getReader()
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      if (!value) continue
-      this.#stderrTail += new TextDecoder().decode(value)
-      if (this.#stderrTail.length > 4000) {
-        this.#stderrTail = this.#stderrTail.slice(-4000)
-      }
+    } catch {
+      // Responses and request failures arrive on stdout.
     }
   }
 
   #handleLine(line: string): void {
-    let msg: DaemonEnvelope<unknown>
-    try {
-      msg = JSON.parse(line) as DaemonEnvelope<unknown>
-    } catch (err) {
-      this.#rejectAll(new TwitterDaemonTransportError(`twitter daemon produced invalid JSON: ${(err as Error).message}`))
-      return
+    const msg = JSON.parse(line)
+    const pending = this.#pending.get(msg?.id)
+    if (!pending || typeof msg.ok !== 'boolean' || (msg.ok && !('result' in msg))) {
+      throw new TwitterDaemonTransportError('Invalid response from twitter daemon')
     }
-    if (!msg.ok) {
-      const pending = msg.id ? this.#pending.get(msg.id) : null
-      if (pending && msg.id) this.#pending.delete(msg.id)
-      const error = new TwitterDaemonRemoteError(msg.error?.message ?? 'twitter daemon request failed')
-      if (pending) pending.reject(error)
-      return
-    }
-    const pending = this.#pending.get(msg.id)
-    if (!pending) return
     this.#pending.delete(msg.id)
-    pending.resolve(msg.result)
+    if (msg.ok) pending.resolve(msg.result)
+    else pending.reject(new TwitterDaemonRemoteError(msg.error?.message ?? 'twitter daemon request failed'))
   }
 
-  #handleExit(code: number): void {
-    this.#writer = null
+  #fail(proc: TwitterDaemonProcess, message: string): void {
+    if (this.#proc !== proc) return
     this.#proc = null
-    const suffix = this.#stderrTail.trim() ? `: ${this.#stderrTail.trim()}` : ''
-    this.#rejectAll(new TwitterDaemonTransportError(`twitter daemon exited ${code}${suffix}`))
-  }
-
-  #rejectAll(err: Error): void {
+    this.#writer = null
+    const err = new TwitterDaemonTransportError(message)
     for (const { reject } of this.#pending.values()) reject(err)
     this.#pending.clear()
+    try {
+      proc.kill('SIGTERM')
+    } catch {
+      // The process may have exited before stdout closed.
+    }
   }
 }

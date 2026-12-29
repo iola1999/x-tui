@@ -8,18 +8,15 @@ import { Buffer } from 'buffer'
 import { PASTE_END, PASTE_START } from './termio/csi.js'
 import { createTokenizer, type Tokenizer } from './termio/tokenize.js'
 
-// eslint-disable-next-line no-control-regex
+// biome-ignore-start lint/suspicious/noControlCharactersInRegex: Terminal sequences require literal ESC and BEL bytes.
 const META_KEY_CODE_RE = /^(?:\x1b)([a-zA-Z0-9])$/
 
-// eslint-disable-next-line no-control-regex
 const FN_KEY_RE =
-  // eslint-disable-next-line no-control-regex
   /^(?:\x1b+)(O|N|\[|\[\[)(?:(\d+)(?:;(\d+))?([~^$])|(?:1;)?(\d+)?([a-zA-Z]))/
 
 // CSI u (kitty keyboard protocol): ESC [ codepoint [; modifier] u
 // Example: ESC[13;2u = Shift+Enter, ESC[27u = Escape (no modifiers)
 // Modifier is optional - when absent, defaults to 1 (no modifiers)
-// eslint-disable-next-line no-control-regex
 const CSI_U_RE = /^\x1b\[(\d+)(?:;(\d+))?u/
 
 // xterm modifyOtherKeys: ESC [ 27 ; modifier ; keycode ~
@@ -27,42 +24,34 @@ const CSI_U_RE = /^\x1b\[(\d+)(?:;(\d+))?u/
 // modifyOtherKeys=2 is active or via user keybinds, typically over SSH where
 // TERM sniffing misses Ghostty and we never push Kitty keyboard mode.
 // Note param order is reversed vs CSI u (modifier first, keycode second).
-// eslint-disable-next-line no-control-regex
 const MODIFY_OTHER_KEYS_RE = /^\x1b\[27;(\d+);(\d+)~/
 
 // -- Terminal response patterns (inbound sequences from the terminal itself) --
 // DECRPM: CSI ? Ps ; Pm $ y  — response to DECRQM (request mode)
-// eslint-disable-next-line no-control-regex
 const DECRPM_RE = /^\x1b\[\?(\d+);(\d+)\$y$/
 // DA1: CSI ? Ps ; ... c  — primary device attributes response
-// eslint-disable-next-line no-control-regex
 const DA1_RE = /^\x1b\[\?([\d;]*)c$/
 // DA2: CSI > Ps ; ... c  — secondary device attributes response
-// eslint-disable-next-line no-control-regex
 const DA2_RE = /^\x1b\[>([\d;]*)c$/
 // Kitty keyboard flags: CSI ? flags u  — response to CSI ? u query
 // (private ? marker distinguishes from CSI u key events)
-// eslint-disable-next-line no-control-regex
 const KITTY_FLAGS_RE = /^\x1b\[\?(\d+)u$/
 // DECXCPR cursor position: CSI ? row ; col R
 // The ? marker disambiguates from modified F3 keys (Shift+F3 = CSI 1;2 R,
 // Ctrl+F3 = CSI 1;5 R, etc.) — plain CSI row;col R is genuinely ambiguous.
-// eslint-disable-next-line no-control-regex
 const CURSOR_POSITION_RE = /^\x1b\[\?(\d+);(\d+)R$/
 // OSC response: OSC code ; data (BEL|ST)
-// eslint-disable-next-line no-control-regex
 const OSC_RESPONSE_RE = /^\x1b\](\d+);(.*?)(?:\x07|\x1b\\)$/s
 // XTVERSION: DCS > | name ST  — terminal name/version string (answer to CSI > 0 q).
 // xterm.js replies "xterm.js(X.Y.Z)"; Ghostty, kitty, iTerm2, etc. reply with
 // their own name. Unlike TERM_PROGRAM, this survives SSH since the query/reply
 // goes through the pty, not the environment.
-// eslint-disable-next-line no-control-regex
 const XTVERSION_RE = /^\x1bP>\|(.*?)(?:\x07|\x1b\\)$/s
 // SGR mouse event: CSI < button ; col ; row M (press) or m (release)
 // Button codes: 64=wheel-up, 65=wheel-down (0x40 | wheel-bit).
 // Button 32=left-drag (0x20 | motion-bit). Plain 0/1/2 = left/mid/right click.
-// eslint-disable-next-line no-control-regex
 const SGR_MOUSE_RE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/
+// biome-ignore-end lint/suspicious/noControlCharactersInRegex: End of terminal sequence patterns.
 
 function createPasteKey(content: string): ParsedKey {
   return {
@@ -122,33 +111,36 @@ export type TerminalResponse =
 function parseTerminalResponse(s: string): TerminalResponse | null {
   // CSI-prefixed responses
   if (s.startsWith('\x1b[')) {
-    let m: RegExpExecArray | null
-
-    if ((m = DECRPM_RE.exec(s))) {
+    const decrpm = DECRPM_RE.exec(s)
+    if (decrpm) {
       return {
         type: 'decrpm',
-        mode: parseInt(m[1]!, 10),
-        status: parseInt(m[2]!, 10),
+        mode: parseInt(decrpm[1]!, 10),
+        status: parseInt(decrpm[2]!, 10),
       }
     }
 
-    if ((m = DA1_RE.exec(s))) {
-      return { type: 'da1', params: splitNumericParams(m[1]!) }
+    const da1 = DA1_RE.exec(s)
+    if (da1) {
+      return { type: 'da1', params: splitNumericParams(da1[1]!) }
     }
 
-    if ((m = DA2_RE.exec(s))) {
-      return { type: 'da2', params: splitNumericParams(m[1]!) }
+    const da2 = DA2_RE.exec(s)
+    if (da2) {
+      return { type: 'da2', params: splitNumericParams(da2[1]!) }
     }
 
-    if ((m = KITTY_FLAGS_RE.exec(s))) {
-      return { type: 'kittyKeyboard', flags: parseInt(m[1]!, 10) }
+    const flags = KITTY_FLAGS_RE.exec(s)
+    if (flags) {
+      return { type: 'kittyKeyboard', flags: parseInt(flags[1]!, 10) }
     }
 
-    if ((m = CURSOR_POSITION_RE.exec(s))) {
+    const position = CURSOR_POSITION_RE.exec(s)
+    if (position) {
       return {
         type: 'cursorPosition',
-        row: parseInt(m[1]!, 10),
-        col: parseInt(m[2]!, 10),
+        row: parseInt(position[1]!, 10),
+        col: parseInt(position[2]!, 10),
       }
     }
 
@@ -197,7 +189,7 @@ function inputToString(input: Buffer | string): string {
   if (Buffer.isBuffer(input)) {
     if (input[0]! > 127 && input[1] === undefined) {
       ;(input[0] as unknown as number) -= 128
-      return '\x1b' + String(input)
+      return `\x1b${String(input)}`
     } else {
       return String(input)
     }
@@ -274,7 +266,7 @@ export function parseMultipleKeypresses(
         // range would match typed input like `[MAX]` batched into one read
         // and silently drop it as a phantom click. Click/drag orphans leak
         // as visible garbage instead; deletable garbage beats silent loss.
-        const resynthesized = '\x1b' + token.value
+        const resynthesized = `\x1b${token.value}`
         const mouse = parseMouseEvent(resynthesized)
         keys.push(mouse ?? parseKeypress(resynthesized))
       } else {
@@ -553,6 +545,8 @@ export type ParsedKey = {
   raw: string | undefined
   code?: string
   isPasted: boolean
+  /** One-based terminal cell for wheel input, matching ParsedMouse. */
+  wheelColumn?: number
 }
 
 /** A terminal response sequence (DECRPM, DA1, OSC reply, etc.) parsed
@@ -609,8 +603,6 @@ function parseMouseEvent(s: string): ParsedMouse | null {
 }
 
 function parseKeypress(s: string = ''): ParsedKey {
-  let parts
-
   const key: ParsedKey = {
     kind: 'key',
     name: '',
@@ -629,11 +621,11 @@ function parseKeypress(s: string = ''): ParsedKey {
 
   // Handle CSI u (kitty keyboard protocol): ESC [ codepoint [; modifier] u
   // Example: ESC[13;2u = Shift+Enter, ESC[27u = Escape (no modifiers)
-  let match: RegExpExecArray | null
-  if ((match = CSI_U_RE.exec(s))) {
-    const codepoint = parseInt(match[1]!, 10)
+  const csi = CSI_U_RE.exec(s)
+  if (csi) {
+    const codepoint = parseInt(csi[1]!, 10)
     // Modifier defaults to 1 (no modifiers) when not present
-    const modifier = match[2] ? parseInt(match[2], 10) : 1
+    const modifier = csi[2] ? parseInt(csi[2], 10) : 1
     const mods = decodeModifier(modifier)
     const name = keycodeToName(codepoint)
     return {
@@ -654,9 +646,10 @@ function parseKeypress(s: string = ''): ParsedKey {
   // Handle xterm modifyOtherKeys: ESC [ 27 ; modifier ; keycode ~
   // Must run before FN_KEY_RE — FN_KEY_RE only allows 2 params before ~ and
   // would leave the tail as garbage if it partially matched.
-  if ((match = MODIFY_OTHER_KEYS_RE.exec(s))) {
-    const mods = decodeModifier(parseInt(match[1]!, 10))
-    const name = keycodeToName(parseInt(match[2]!, 10))
+  const otherKeys = MODIFY_OTHER_KEYS_RE.exec(s)
+  if (otherKeys) {
+    const mods = decodeModifier(parseInt(otherKeys[1]!, 10))
+    const name = keycodeToName(parseInt(otherKeys[2]!, 10))
     return {
       kind: 'key',
       name,
@@ -678,10 +671,12 @@ function parseKeypress(s: string = ''): ParsedKey {
   // + direction while ignoring modifier bits (Shift=0x04, Meta=0x08,
   // Ctrl=0x10) — modified wheel events (e.g. Ctrl+scroll, button=80)
   // should still be recognized as wheelup/wheeldown.
-  if ((match = SGR_MOUSE_RE.exec(s))) {
-    const button = parseInt(match[1]!, 10)
-    if ((button & 0x43) === 0x40) return createNavKey(s, 'wheelup', false)
-    if ((button & 0x43) === 0x41) return createNavKey(s, 'wheeldown', false)
+  const mouse = SGR_MOUSE_RE.exec(s)
+  if (mouse) {
+    const button = parseInt(mouse[1]!, 10)
+    if ((button & 0x42) === 0x40) {
+      return { ...createNavKey(s, button & 1 ? 'wheeldown' : 'wheelup', false), wheelColumn: Number(mouse[2]) }
+    }
     // Shouldn't reach here (parseMouseEvent catches non-wheel) but be safe
     return createNavKey(s, 'mouse', false)
   }
@@ -693,11 +688,14 @@ function parseKeypress(s: string = ''): ParsedKey {
   // tracking in alt-screen and only need wheel for ScrollBox.
   if (s.length === 6 && s.startsWith('\x1b[M')) {
     const button = s.charCodeAt(3) - 32
-    if ((button & 0x43) === 0x40) return createNavKey(s, 'wheelup', false)
-    if ((button & 0x43) === 0x41) return createNavKey(s, 'wheeldown', false)
+    if ((button & 0x42) === 0x40) {
+      return { ...createNavKey(s, button & 1 ? 'wheeldown' : 'wheelup', false), wheelColumn: s.charCodeAt(4) - 32 }
+    }
     return createNavKey(s, 'mouse', false)
   }
 
+  const meta = META_KEY_CODE_RE.exec(s)
+  const parts = FN_KEY_RE.exec(s)
   if (s === '\r') {
     key.raw = undefined
     key.name = 'return'
@@ -730,10 +728,10 @@ function parseKeypress(s: string = ''): ParsedKey {
   } else if (s.length === 1 && s >= 'A' && s <= 'Z') {
     key.name = s.toLowerCase()
     key.shift = true
-  } else if ((parts = META_KEY_CODE_RE.exec(s))) {
+  } else if (meta) {
     key.meta = true
-    key.shift = /^[A-Z]$/.test(parts[1]!)
-  } else if ((parts = FN_KEY_RE.exec(s))) {
+    key.shift = /^[A-Z]$/.test(meta[1]!)
+  } else if (parts) {
     const segs = [...s]
 
     if (segs[0] === '\u001b' && segs[1] === '\u001b') {

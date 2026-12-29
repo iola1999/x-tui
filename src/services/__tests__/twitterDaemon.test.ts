@@ -4,6 +4,7 @@ import { TwitterDaemonClient, type TwitterDaemonProcess } from '../twitterDaemon
 function makeFakeProcess(): {
   process: TwitterDaemonProcess
   writes: string[]
+  pushBytes: (bytes: Uint8Array) => void
   pushResponse: (value: unknown) => void
   finish: (code?: number) => void
 } {
@@ -35,6 +36,7 @@ function makeFakeProcess(): {
       kill() {},
     },
     writes,
+    pushBytes: bytes => stdoutController.enqueue(bytes),
     pushResponse(value: unknown) {
       stdoutController.enqueue(new TextEncoder().encode(`${JSON.stringify(value)}\n`))
     },
@@ -92,6 +94,29 @@ function makeFileSinkProcess(): {
 }
 
 describe('TwitterDaemonClient', () => {
+  it('decodes UTF-8 across pipe chunks and drains the last response on exit', async () => {
+    const fake = makeFakeProcess()
+    const client = new TwitterDaemonClient(() => fake.process)
+    const pending = client.request('feed', {})
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const { id } = JSON.parse(fake.writes[0]!)
+    const bytes = new TextEncoder().encode(JSON.stringify({ id, ok: true, result: '中文🙂' }))
+    const split = bytes.findIndex(byte => byte > 127) + 1
+    fake.pushBytes(bytes.slice(0, split))
+    fake.pushBytes(bytes.slice(split))
+    fake.finish()
+    expect(await pending).toBe('中文🙂')
+  })
+
+  it('fails outstanding requests when the daemon cannot identify a request', async () => {
+    const fake = makeFakeProcess()
+    const client = new TwitterDaemonClient(() => fake.process)
+    const pending = client.request('feed', {}).catch(error => error.message)
+    fake.pushResponse({ id: null, ok: false, error: { message: 'bad request' } })
+    expect(await pending).toMatch(/invalid response/i)
+    fake.finish()
+  })
+
   it('reuses one daemon process across requests', async () => {
     const fake = makeFakeProcess()
     let spawnCount = 0

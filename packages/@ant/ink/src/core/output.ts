@@ -22,7 +22,6 @@ import {
   type Screen,
   type StylePool,
   setCellAt,
-  shiftRows,
 } from './screen.js'
 import { stringWidth } from './stringWidth.js'
 import { widestLine } from './widest-line.js'
@@ -68,7 +67,6 @@ export type Operation =
   | BlitOperation
   | ClearOperation
   | NoSelectOperation
-  | ShiftOperation
 
 type WriteOperation = {
   type: 'write'
@@ -144,13 +142,6 @@ type BlitOperation = {
   height: number
 }
 
-type ShiftOperation = {
-  type: 'shift'
-  top: number
-  bottom: number
-  n: number
-}
-
 type ClearOperation = {
   type: 'clear'
   region: Rectangle
@@ -211,15 +202,6 @@ export default class Output {
    */
   blit(src: Screen, x: number, y: number, width: number, height: number): void {
     this.operations.push({ type: 'blit', src, x, y, width, height })
-  }
-
-  /**
-   * Shift full-width rows within [top, bottom] by n. n > 0 = up. Mirrors
-   * what DECSTBM + SU/SD does to the terminal. Paired with blit() to reuse
-   * prevScreen content during pure scroll, avoiding full child re-render.
-   */
-  shift(top: number, bottom: number, n: number): void {
-    this.operations.push({ type: 'shift', top, bottom, n })
   }
 
   /**
@@ -388,11 +370,6 @@ export default class Output {
               rowStart = row + 1
             }
           }
-          continue
-        }
-
-        case 'shift': {
-          shiftRows(screen, operation.top, operation.bottom, operation.n)
           continue
         }
 

@@ -1,7 +1,8 @@
-import React from 'react'
-import { Box, Text, useKeybinding } from '@anthropic/ink'
-import { pop, setActiveTab, useStore, type TabName } from '../state/store.js'
-import { TW_BLUE, TW_DIM, TW_SUBTLE } from '../theme/twitterTheme.js'
+import type React from 'react'
+import { Box, Text, useTerminalSize } from '@anthropic/ink'
+import { useListEntry } from '../state/listCache.js'
+import { currentScreen, setActiveTab, useStore, type TabName } from '../state/store.js'
+import { useTwitterTheme } from '../theme/twitterTheme.js'
 
 const TABS: ReadonlyArray<{ id: TabName; label: string; hint: string }> = [
   { id: 'feed', label: 'Feed', hint: '1' },
@@ -15,20 +16,12 @@ const TABS: ReadonlyArray<{ id: TabName; label: string; hint: string }> = [
  * Active tab gets a bold blue accent; inactive dim.
  */
 export function TabBar(): React.ReactNode {
+  const colors = useTwitterTheme()
   const activeTab = useStore(s => s.activeTab)
-
-  useKeybinding('app:tabFeed', () => setActiveTab('feed'), { context: 'Global' })
-  useKeybinding('app:tabSearch', () => setActiveTab('search'), { context: 'Global' })
-  useKeybinding('app:tabBookmarks', () => setActiveTab('bookmarks'), { context: 'Global' })
-  useKeybinding('app:tabProfile', () => setActiveTab('profile'), { context: 'Global' })
-  useKeybinding(
-    'app:back',
-    () => {
-      const popped = pop()
-      if (!popped) return false // let Global fall through to quit
-    },
-    { context: 'Global' },
-  )
+  const screen = useStore(currentScreen)
+  const entry = useListEntry(screen.kind === 'feed' || screen.kind === 'bookmarks' ? screen.kind : null)
+  const { columns } = useTerminalSize()
+  const compact = columns < 56
 
   return (
     <Box
@@ -37,28 +30,33 @@ export function TabBar(): React.ReactNode {
       paddingX={1}
       paddingY={0}
       borderStyle="single"
-      borderColor={TW_SUBTLE}
+      borderColor={colors.divider}
       borderTop={false}
       borderLeft={false}
       borderRight={false}
     >
-      <Text color={TW_BLUE} bold>
+      <Text color={colors.blue} bold>
         𝕏{' '}
       </Text>
       {TABS.map((tab, i) => {
         const active = tab.id === activeTab
         return (
-          <Box key={tab.id} marginRight={2}>
-            <Box onClick={() => setActiveTab(tab.id)}>
-              <Text color={active ? TW_BLUE : TW_DIM} bold={active}>
-                {active ? '● ' : '  '}
-                {tab.hint} {tab.label}
+          <Box key={tab.id} marginRight={compact ? 1 : 2}>
+            <Box onClick={screen.kind === 'compose' ? undefined : () => setActiveTab(tab.id)}>
+              <Text color={active ? colors.blue : colors.dim} bold={active}>
+                {active ? '● ' : compact ? '' : '  '}
+                {tab.hint}{!compact || active ? ` ${tab.label}` : ''}
               </Text>
             </Box>
-            {i < TABS.length - 1 && <Text color={TW_SUBTLE}> </Text>}
+            {!compact && i < TABS.length - 1 && <Text color={colors.divider}> </Text>}
           </Box>
         )
       })}
+      {entry && columns >= 72 && (
+        <Box flexGrow={1} justifyContent="flex-end">
+          <Text color={colors.dim}>{entry.pending ? 'Loading…' : `${entry.tweets.length} tweets`}</Text>
+        </Box>
+      )}
     </Box>
   )
 }

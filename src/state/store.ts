@@ -31,8 +31,18 @@ export type Toast = { id: number; kind: ToastKind; text: string; expiresAt: numb
 export type BootErrorKind = 'cliMissing' | 'notLoggedIn' | 'other'
 export type BootError = { kind: BootErrorKind; message: string }
 
+type SearchState = {
+  draft: string
+  query: string
+  inputting: boolean
+  tab: 'Latest' | 'Top'
+  hasImages: boolean
+  hasLinks: boolean
+}
+
 export type AppState = {
   activeTab: TabName
+  search: SearchState
   /** Screen stack per tab — top of stack is rendered. */
   stacks: Record<TabName, Screen[]>
   toasts: Toast[]
@@ -51,6 +61,7 @@ const ROOT_SCREEN: Record<TabName, Screen> = {
 
 let state: AppState = {
   activeTab: 'feed',
+  search: { draft: '', query: '', inputting: true, tab: 'Latest', hasImages: false, hasLinks: false },
   stacks: {
     feed: [ROOT_SCREEN.feed],
     search: [ROOT_SCREEN.search],
@@ -94,6 +105,10 @@ export function useStore<T>(selector: (s: AppState) => T): T {
 
 export function setActiveTab(tab: TabName): void {
   setState({ activeTab: tab })
+}
+
+export function updateSearch(patch: Partial<SearchState>): void {
+  setState(s => ({ search: { ...s.search, ...patch } }))
 }
 
 export function push(screen: Screen): void {

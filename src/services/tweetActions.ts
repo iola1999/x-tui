@@ -15,7 +15,8 @@ import {
   unlike as apiUnlike,
   unretweet as apiUnretweet,
 } from '../services/twitterCli.js'
-import { push, showToast } from '../state/store.js'
+import { getListEntry, invalidateList } from '../state/listCache.js'
+import { currentScreen, push, showToast } from '../state/store.js'
 import { tweetUrl } from '../types/tweet.js'
 
 export type MutateTweet = (id: string, updater: (t: Tweet) => Tweet) => void
@@ -33,26 +34,20 @@ export function makeTweetActions(mutate: MutateTweet): {
   onProfile: (handle: string) => void
   onOpen: (t: Tweet) => void
 } {
-  async function withOptimistic<R>(
-    id: string,
-    optimistic: (t: Tweet) => Tweet,
-    rollback: (t: Tweet) => Tweet,
-    real: () => Promise<R>,
-    messages: { ok: string; err: string },
-  ): Promise<void> {
-    mutate(id, optimistic)
-    try {
-      await real()
-      showToast('success', messages.ok)
-    } catch (e) {
-      mutate(id, rollback)
-      showToast('error', `${messages.err}: ${(e as Error).message}`)
-    }
-  }
-
   return {
-    onOpen: (t: Tweet) => push({ kind: 'tweet', id: t.id }),
-    onProfile: (handle: string) => push({ kind: 'profile', handle }),
+    onOpen: t => {
+      const current = currentScreen()
+      if (current.kind !== 'tweet' || current.id !== t.id) push({ kind: 'tweet', id: t.id })
+    },
+    onProfile: handle => {
+      const name = handle.replace(/^@/, '')
+      const current = currentScreen()
+      if (current.kind === 'profile') {
+        const active = current.handle ?? getListEntry('user-posts:')?.user?.screenName
+        if (active?.toLowerCase() === name.toLowerCase()) return
+      }
+      push({ kind: 'profile', handle: name })
+    },
     onReply: (t: Tweet) =>
       push({
         kind: 'compose',
@@ -83,94 +78,103 @@ export function makeTweetActions(mutate: MutateTweet): {
       process.stdout.write(`\x1b]52;c;${Buffer.from(payload).toString('base64')}\x07`)
       showToast('success', 'Tweet + link copied')
     },
-    onLike: (t: Tweet) => {
-      const liked = t.metrics.likes > 0 ? undefined : undefined // placeholder — feed CLI doesn't expose "is-liked"
-      // Without a reliable is-liked flag from the CLI we just call like() and bump count optimistically.
-      void withOptimistic(
-        t.id,
-        prev => ({ ...prev, metrics: { ...prev.metrics, likes: prev.metrics.likes + 1 } }),
-        prev => ({ ...prev, metrics: { ...prev.metrics, likes: Math.max(0, prev.metrics.likes - 1) } }),
-        () => apiLike(t.id),
-        { ok: 'Liked', err: 'Like failed' },
-      )
-      void liked
-    },
-    onRetweet: (t: Tweet) => {
-      void withOptimistic(
-        t.id,
-        prev => ({ ...prev, metrics: { ...prev.metrics, retweets: prev.metrics.retweets + 1 } }),
-        prev => ({ ...prev, metrics: { ...prev.metrics, retweets: Math.max(0, prev.metrics.retweets - 1) } }),
-        () => apiRetweet(t.id),
-        { ok: 'Retweeted', err: 'Retweet failed' },
-      )
-    },
-    onBookmark: (t: Tweet) => {
-      void withOptimistic(
-        t.id,
-        prev => ({ ...prev, metrics: { ...prev.metrics, bookmarks: prev.metrics.bookmarks + 1 } }),
-        prev => ({
-          ...prev,
-          metrics: { ...prev.metrics, bookmarks: Math.max(0, prev.metrics.bookmarks - 1) },
-        }),
-        () => apiBookmark(t.id),
-        { ok: 'Bookmarked', err: 'Bookmark failed' },
-      )
-    },
-    onFollow: (t: Tweet) => {
-      void (async () => {
-        try {
-          await apiFollow(t.author.screenName)
-          showToast('success', `Following @${t.author.screenName}`)
-        } catch (e) {
-          showToast('error', `Follow failed: ${(e as Error).message}`)
-        }
-      })()
-    },
+    onLike: t => void changeMetric(t.id, mutate, 'likes', 1, apiLike, 'Liked', 'Like'),
+    onRetweet: t => void changeMetric(t.id, mutate, 'retweets', 1, apiRetweet, 'Retweeted', 'Retweet'),
+    onBookmark: t => void changeMetric(t.id, mutate, 'bookmarks', 1, apiBookmark, 'Bookmarked', 'Bookmark'),
+    onFollow: t => void changeFollow(t.author.screenName, true),
   }
 }
 
-// Standalone unfollow/unlike/unretweet/unbookmark for Shift-prefixed keys.
-export async function unlikeTweet(id: string, mutate: MutateTweet): Promise<void> {
-  mutate(id, prev => ({ ...prev, metrics: { ...prev.metrics, likes: Math.max(0, prev.metrics.likes - 1) } }))
-  try {
-    await apiUnlike(id)
-    showToast('success', 'Unliked')
-  } catch (e) {
-    mutate(id, prev => ({ ...prev, metrics: { ...prev.metrics, likes: prev.metrics.likes + 1 } }))
-    showToast('error', `Unlike failed: ${(e as Error).message}`)
+type Change = { action: string; success: string; run: () => Promise<void> }
+const pending = new Map<string, { latest: Change; done: Promise<void> }>()
+
+// Coalesce repeated keys. Only send a reversal after the first write succeeds.
+function change(key: string, next: Change): Promise<void> {
+  const active = pending.get(key)
+  if (active) {
+    active.latest = next
+    return active.done
   }
+  const state = { latest: next, done: Promise.resolve() }
+  pending.set(key, state)
+  state.done = (async () => {
+    let current = next
+    try {
+      while (true) {
+        await current.run()
+        if (current.action === state.latest.action) break
+        current = state.latest
+      }
+      showToast('success', current.success)
+    } catch (error) {
+      showToast('error', `${current.action} failed: ${(error as Error).message}`)
+    } finally {
+      pending.delete(key)
+    }
+  })()
+  return state.done
 }
 
-export async function unretweetTweet(id: string, mutate: MutateTweet): Promise<void> {
-  mutate(id, prev => ({ ...prev, metrics: { ...prev.metrics, retweets: Math.max(0, prev.metrics.retweets - 1) } }))
-  try {
-    await apiUnretweet(id)
-    showToast('success', 'Unretweeted')
-  } catch (e) {
-    mutate(id, prev => ({ ...prev, metrics: { ...prev.metrics, retweets: prev.metrics.retweets + 1 } }))
-    showToast('error', `Unretweet failed: ${(e as Error).message}`)
-  }
+// Each server refresh supplies new tweet objects. Keep the previous counts
+// only on optimistic copies, including concurrent changes to other metrics.
+const originalCounts = new WeakMap<Tweet, Partial<Tweet['metrics']>>()
+
+function changeMetric(
+  id: string,
+  mutate: MutateTweet,
+  metric: 'likes' | 'retweets' | 'bookmarks',
+  delta: 1 | -1,
+  write: (id: string) => Promise<void>,
+  success: string,
+  action: string,
+): Promise<void> {
+  return change(`${metric}:${id}`, {
+    action,
+    success,
+    async run() {
+      mutate(id, tweet => {
+        const count = Math.max(0, tweet.metrics[metric] + delta)
+        const next = { ...tweet, metrics: { ...tweet.metrics, [metric]: count } }
+        originalCounts.set(next, { ...originalCounts.get(tweet), [metric]: tweet.metrics[metric] })
+        return next
+      })
+      try {
+        await write(id)
+      } catch (error) {
+        mutate(id, tweet => {
+          const previous = originalCounts.get(tweet)
+          if (previous?.[metric] === undefined) return tweet
+          const next = { ...tweet, metrics: { ...tweet.metrics, [metric]: previous[metric] } }
+          originalCounts.set(next, previous)
+          return next
+        })
+        throw error
+      }
+      if (metric === 'bookmarks') invalidateList('bookmarks')
+    },
+  })
 }
 
-export async function unbookmarkTweet(id: string, mutate: MutateTweet): Promise<void> {
-  mutate(id, prev => ({
-    ...prev,
-    metrics: { ...prev.metrics, bookmarks: Math.max(0, prev.metrics.bookmarks - 1) },
-  }))
-  try {
-    await apiUnbookmark(id)
-    showToast('success', 'Unbookmarked')
-  } catch (e) {
-    mutate(id, prev => ({ ...prev, metrics: { ...prev.metrics, bookmarks: prev.metrics.bookmarks + 1 } }))
-    showToast('error', `Unbookmark failed: ${(e as Error).message}`)
-  }
+export function unlikeTweet(id: string, mutate: MutateTweet): Promise<void> {
+  return changeMetric(id, mutate, 'likes', -1, apiUnlike, 'Unliked', 'Unlike')
 }
 
-export async function unfollowUser(handle: string): Promise<void> {
-  try {
-    await apiUnfollow(handle)
-    showToast('success', `Unfollowed @${handle}`)
-  } catch (e) {
-    showToast('error', `Unfollow failed: ${(e as Error).message}`)
-  }
+export function unretweetTweet(id: string, mutate: MutateTweet): Promise<void> {
+  return changeMetric(id, mutate, 'retweets', -1, apiUnretweet, 'Unretweeted', 'Unretweet')
+}
+
+export function unbookmarkTweet(id: string, mutate: MutateTweet): Promise<void> {
+  return changeMetric(id, mutate, 'bookmarks', -1, apiUnbookmark, 'Unbookmarked', 'Unbookmark')
+}
+
+function changeFollow(handle: string, follow: boolean): Promise<void> {
+  return change(`follow:${handle.toLowerCase()}`, {
+    action: follow ? 'Follow' : 'Unfollow',
+    success: (follow ? 'Following @' : 'Unfollowed @') + handle,
+    run: () => follow ? apiFollow(handle) : apiUnfollow(handle),
+  })
+}
+
+export function unfollowUser(handle: string): Promise<void> {
+  return changeFollow(handle, false)
 }
