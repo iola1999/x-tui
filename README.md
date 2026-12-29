@@ -44,39 +44,39 @@ This reply-depth limit is intentional for latency. Making tweet-detail reply pag
 ## Requirements
 
 - **Bun** ≥ 1.3 (`curl -fsSL https://bun.sh/install | bash`)
-- **Python** ≥ 3.10 and [uv](https://docs.astral.sh/uv/) for the repository's [twitter-cli](./vendor/twitter-cli). This version includes the `daemon` command and the `tweet --pages` option used by x-tui.
+- **Python** ≥ 3.10 and [uv](https://docs.astral.sh/uv/) for the repository's [twitter-cli](https://github.com/iola1999/x-tui/tree/af1c9c5829fb22ec1824e1cd6eb5ae90e511e9dd/vendor/twitter-cli). This version includes the `daemon` command and the `tweet --pages` option used by x-tui.
 - An interactive terminal. Mouse controls require SGR mouse tracking.
 
 ## Install
 
-Set up the Python CLI for both source and npm installs. Sign in to x.com in a supported browser, then run these commands in a POSIX shell to install the CLI and check your session.
+The npm package contains the terminal UI. Install the matching Python CLI from this repository using Git and uv. The public PyPI release of twitter-cli 0.9.0 lacks the daemon and page limit options that x-tui uses.
+
+### npm or npx
+
+Run these commands in a POSIX shell. Sign in to x.com in a supported browser before checking your session.
+
+```bash
+uv tool install 'git+https://github.com/iola1999/x-tui.git@af1c9c5829fb22ec1824e1cd6eb5ae90e511e9dd#subdirectory=vendor/twitter-cli'
+export X_TUI_TWITTER_CMD="$(uv tool dir --bin)/twitter"
+"$X_TUI_TWITTER_CMD" status
+npm install -g x-tui
+x-tui
+```
+
+For a one-off run, use `npx x-tui` in place of the last two commands. If another tool already provides `twitter`, use the isolated source setup below to keep both installations.
+
+### From source
 
 ```bash
 git clone https://github.com/iola1999/x-tui
 cd x-tui
 uv sync --directory vendor/twitter-cli --locked
 ./vendor/twitter-cli/.venv/bin/twitter status
-```
-
-Run from source in the same directory. Both `bun run dev` and the local `dist/cli.js` build find the repository CLI automatically.
-
-```bash
 bun install --frozen-lockfile
 bun run dev
 ```
 
-The npm package ships the TUI only. For npm or npx, point `X_TUI_TWITTER_CMD` at the CLI you just installed. Set the variable from the repository root and keep the virtual environment in place.
-
-```bash
-export X_TUI_TWITTER_CMD="$PWD/vendor/twitter-cli/.venv/bin/twitter"
-
-# Global install
-npm install -g x-tui
-x-tui
-
-# One-off run
-npx x-tui
-```
+Both `bun run dev` and the local `dist/cli.js` build find the repository CLI automatically. To use this CLI with an npm installation, run `export X_TUI_TWITTER_CMD="$PWD/vendor/twitter-cli/.venv/bin/twitter"` from the repository root.
 
 ## Timeline layout
 

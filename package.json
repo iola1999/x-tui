@@ -1,6 +1,6 @@
 {
   "name": "x-tui",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Terminal X/Twitter reader — alt-screen, mouse, inline image preview, vim-like keys.",
   "type": "module",
   "license": "MIT",
